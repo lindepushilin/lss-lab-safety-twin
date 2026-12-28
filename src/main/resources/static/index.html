@@ -1,0 +1,3889 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>实验室安全监测与数字孪生预警系统（LSS）· 演示控制台</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%231b2434'/%3E%3Cpath d='M9 21l7-11 7 11z' fill='none' stroke='%2358a6ff' stroke-width='2'/%3E%3C/svg%3E" />
+<!--
+  ============================================================================
+  LSS 演示控制台（单文件）
+  ----------------------------------------------------------------------------
+  定位说明：
+    1. SRS 2.4 规划的前端技术栈是 Vue3 + TypeScript + Three.js，由前端小组按
+       独立工程实现；本文件不是替代品，而是后端自带的“联调与答辩用演示页”：
+       零依赖、双击即用（由 Spring Boot 以静态资源方式托管在 /index.html）。
+    2. 页面所有数据都来自真实后端接口，没有任何写死的前端假数据；
+       演练台产生的报文走与 MQTT 完全相同的接入链路，告警、曲线、孪生高亮
+       都是后端业务逻辑的真实结果。
+    3. 孪生部分用 Canvas 2D 做等轴测投影（2.5D），用于在没有 Three.js 的机器上
+       也能展示“测点落在平面图哪个位置、哪个点在报什么级别的警”。
+    4. 本次改版（v1.1）在四个窗口里补齐了“数据表”：
+       看板 → 测点数据表 + 曲线统计摘要；
+       告警中心 → 统计条 + 竖柱分布图 + 可排序分页的告警表 + 告警详情竖排表；
+       孪生 → 点位详情竖排表 + 点位清单表（与模型点选联动）。
+  ============================================================================
+-->
+<style>
+  :root {
+    --bg: #0b1220;
+    --panel: #131c2e;
+    --panel-2: #182338;
+    --line: #24324c;
+    --text: #e6edf7;
+    --muted: #8fa3c0;
+    --l1: #c00000;
+    --l2: #ed7d31;
+    --l3: #2e75b6;
+    --ok: #35c07f;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font-family: "Microsoft YaHei", "PingFang SC", system-ui, sans-serif;
+    font-size: 14px;
+  }
+  button {
+    background: var(--panel-2); color: var(--text); border: 1px solid var(--line);
+    padding: 7px 14px; border-radius: 6px; cursor: pointer; font-size: 13px;
+  }
+  button:hover { border-color: #3a4f74; }
+  button.active { background: #1f6feb; border-color: #1f6feb; color: #fff; }
+  button.primary { background: #1f6feb; border-color: #1f6feb; }
+  button.danger { background: var(--l1); border-color: var(--l1); }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  input, select {
+    background: #0e1728; color: var(--text); border: 1px solid var(--line);
+    padding: 8px 10px; border-radius: 6px; font-size: 13px; outline: none;
+  }
+  input:focus, select:focus { border-color: #1f6feb; }
+  .hide { display: none !important; }
+  .muted { color: var(--muted); }
+
+  /* ---------- 登录页 ---------- */
+  #login {
+    position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
+    background: radial-gradient(circle at 30% 20%, #14233c 0%, #0b1220 60%);
+  }
+  .login-box {
+    width: 380px; background: var(--panel); border: 1px solid var(--line);
+    border-radius: 12px; padding: 28px;
+  }
+  .login-box h1 { font-size: 18px; margin: 0 0 4px; }
+  .login-box p.sub { color: var(--muted); font-size: 12px; margin: 0 0 22px; }
+  .field { margin-bottom: 14px; }
+  .field label { display: block; color: var(--muted); font-size: 12px; margin-bottom: 6px; }
+  .field input { width: 100%; }
+  .captcha-row { display: flex; gap: 10px; }
+  .captcha-row input { flex: 1; }
+  .captcha-row img { height: 38px; border-radius: 6px; cursor: pointer; border: 1px solid var(--line); }
+  .hint { color: var(--muted); font-size: 12px; line-height: 1.8; margin-top: 16px; }
+  .err { color: #ff6b6b; font-size: 12px; min-height: 18px; }
+
+  /* ---------- 主框架 ---------- */
+  #app { display: none; min-height: 100vh; }
+  header {
+    height: 56px; display: flex; align-items: center; gap: 18px;
+    padding: 0 20px; background: var(--panel); border-bottom: 1px solid var(--line);
+    position: sticky; top: 0; z-index: 10;
+  }
+  header .logo { font-weight: 700; letter-spacing: .5px; }
+  header .logo span { color: #58a6ff; }
+  header .spacer { flex: 1; }
+  header .who { color: var(--muted); font-size: 13px; }
+  nav {
+    display: flex; gap: 4px; padding: 10px 20px; background: var(--panel-2);
+    border-bottom: 1px solid var(--line);
+  }
+  nav a {
+    padding: 8px 16px; border-radius: 6px; cursor: pointer; color: var(--muted);
+    text-decoration: none; font-size: 13px;
+  }
+  nav a.active { background: #1f6feb; color: #fff; }
+  main { padding: 20px; }
+
+  .toolbar { display: flex; gap: 10px; align-items: center; margin-bottom: 16px; flex-wrap: wrap; }
+  .toolbar .grow { flex: 1; }
+
+  /* ---------- 统计条 ---------- */
+  .stat-bar { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; }
+  .stat {
+    background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+    padding: 12px 16px; min-width: 132px; flex: 1 1 132px;
+  }
+  .stat .k { color: var(--muted); font-size: 12px; }
+  .stat .v { font-size: 22px; font-weight: 700; margin-top: 6px; }
+  .stat .v small { font-size: 12px; font-weight: 400; color: var(--muted); margin-left: 4px; }
+
+  /* ---------- 看板 ---------- */
+  .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 14px; }
+  .card {
+    background: var(--panel); border: 1px solid var(--line); border-left: 4px solid var(--ok);
+    border-radius: 10px; padding: 14px; cursor: pointer;
+  }
+  .card:hover { border-color: #3a4f74; }
+  .card.l1 { border-left-color: var(--l1); }
+  .card.l2 { border-left-color: var(--l2); }
+  .card.l3 { border-left-color: var(--l3); }
+  .card .name { color: var(--muted); font-size: 12px; }
+  .card .val { font-size: 26px; font-weight: 700; margin: 6px 0 2px; }
+  .card .val small { font-size: 13px; font-weight: 400; color: var(--muted); margin-left: 4px; }
+  .card .foot { display: flex; justify-content: space-between; color: var(--muted); font-size: 11px; }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--ok); margin-right: 6px; }
+  .dot.l1 { background: var(--l1); } .dot.l2 { background: var(--l2); } .dot.l3 { background: var(--l3); }
+
+  /* ---------- 面板 ---------- */
+  .panel {
+    margin-top: 18px; background: var(--panel); border: 1px solid var(--line);
+    border-radius: 10px; padding: 14px;
+  }
+  .panel-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; margin-bottom: 12px; }
+  .panel-head h3 { margin: 0; font-size: 14px; white-space: nowrap; }
+  .panel-head .grow { flex: 1; }
+  /* 窄屏（演示机视口只有 488px）下说明文字自动折到标题下一行，不挤压表格 */
+  .panel-head .muted { font-size: 11.5px; line-height: 1.5; }
+  .panel-note { margin: 8px 2px 0; font-size: 11.5px; line-height: 1.6; color: var(--muted); }
+
+  /* ---------- 表格 ---------- */
+  .table-scroll { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; background: var(--panel); border-radius: 10px; overflow: hidden; }
+  th, td { padding: 10px 12px; text-align: left; border-bottom: 1px solid var(--line); font-size: 13px; }
+  th { background: var(--panel-2); color: var(--muted); font-weight: 500; white-space: nowrap; }
+  tr:last-child td { border-bottom: none; }
+  tbody tr:hover td { background: #16223a; }
+  th.sortable { cursor: pointer; user-select: none; }
+  th.sortable:hover { color: #dbe6f5; }
+  th .arrow { color: #58a6ff; margin-left: 4px; }
+  table.compact th, table.compact td { padding: 7px 10px; font-size: 12px; }
+  table.alarm { min-width: 1180px; }
+  table .mono { font-family: Consolas, monospace; }
+  .sub { color: var(--muted); font-size: 11px; }
+  .tag { padding: 2px 8px; border-radius: 10px; font-size: 12px; color: #fff; white-space: nowrap; }
+  .tag.lv1 { background: var(--l1); } .tag.lv2 { background: var(--l2); } .tag.lv3 { background: var(--l3); }
+  .tag.st0 { background: #8a6d1f; } .tag.st1 { background: #1f6feb; } .tag.st2 { background: #2f6b46; }
+  .tag.q0 { background: #2f6b46; } .tag.q1 { background: #56637a; }
+  /* 竖排字段表：左列字段名，右列值，一字段一行 */
+  table.kv th, table.kv td { font-size: 12px; }
+  table.kv td:first-child {
+    width: 118px; color: var(--muted); background: var(--panel-2);
+    border-right: 1px solid var(--line); white-space: nowrap;
+  }
+  table.kv tbody tr:hover td { background: transparent; }
+  tr.sel td { background: #1b2c4a !important; }
+  .empty-cell { text-align: center; color: var(--muted); padding: 22px 0; }
+
+  /* ---------- 实验室风险概览 ---------- */
+  table.risk { min-width: 880px; }
+  table.risk tbody tr { cursor: pointer; }
+  .score-bar { position: relative; height: 6px; min-width: 78px; background: #16223a;
+               border-radius: 3px; overflow: hidden; margin-bottom: 4px; }
+  .score-bar i { display: block; height: 100%; border-radius: 3px; }
+  .score-num { font-family: Consolas, monospace; font-weight: 600; }
+  .risk-reason { color: var(--muted); font-size: 12px; max-width: 320px; }
+
+  /* ---------- 曲线 ---------- */
+  #curveBox { margin-top: 18px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px; }
+  #curveCanvas { width: 100%; height: 280px; cursor: crosshair; }
+  .legend { display: flex; gap: 16px; flex-wrap: wrap; color: var(--muted); font-size: 12px; }
+  .legend i { display: inline-block; width: 14px; height: 3px; vertical-align: middle; margin-right: 6px; }
+  .curve-stats { display: grid; grid-template-columns: repeat(auto-fill, minmax(126px, 1fr)); gap: 10px; margin-top: 12px; }
+  .curve-stats .cell { background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 9px 12px; }
+  .curve-stats .cell .k { color: var(--muted); font-size: 11px; }
+  .curve-stats .cell .v { font-size: 16px; font-weight: 700; margin-top: 4px; }
+
+  /* ---------- 分布柱状图（竖直柱） ---------- */
+  #barCanvas { width: 100%; height: 200px; }
+
+  /* ---------- 孪生 ---------- */
+  .twin-wrap { display: grid; grid-template-columns: 1fr 320px; gap: 16px; }
+  #twinCanvas { width: 100%; height: 560px; background: #0e1728; border: 1px solid var(--line); border-radius: 10px; cursor: crosshair; }
+  .side { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px; }
+  .side h3 { margin: 0 0 10px; font-size: 14px; }
+  .side .row { display: flex; justify-content: space-between; padding: 6px 0; border-bottom: 1px dashed var(--line); font-size: 12px; }
+  .side .row span:first-child { color: var(--muted); }
+  .side table.kv { background: transparent; }
+  .side table.kv td { padding: 6px 8px; }
+  .twin-tip { color: var(--muted); font-size: 12px; margin-top: 8px; }
+
+  /* ---------- 演练台 ---------- */
+  .demo-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 14px; }
+  .demo-item { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px; }
+  .demo-item h3 { margin: 0 0 8px; font-size: 14px; }
+  .demo-item p { color: var(--muted); font-size: 12px; line-height: 1.7; margin: 0 0 12px; }
+  #log {
+    margin-top: 0; background: #0a1120; border: 1px solid var(--line); border-radius: 10px;
+    padding: 12px; height: 220px; overflow: auto; font-family: Consolas, monospace; font-size: 12px;
+    color: #9fb4d0; white-space: pre-wrap;
+  }
+
+  /* ---------- 弹窗（告警详情，竖排字段表） ---------- */
+  .modal { position: fixed; inset: 0; background: rgba(4, 8, 16, .68); display: flex; align-items: center; justify-content: center; z-index: 50; }
+  .modal-box {
+    width: 620px; max-width: calc(100vw - 40px); max-height: 84vh; overflow: auto;
+    background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 18px;
+  }
+  .modal-box .modal-head { display: flex; align-items: center; margin-bottom: 12px; }
+  .modal-box .modal-head h3 { margin: 0; font-size: 15px; }
+  .modal-box .modal-head .grow { flex: 1; }
+  .modal-box .modal-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 14px; }
+  .modal-box .modal-actions .grow { flex: 1; }
+
+  /* ---------- 阈值比对条（告警详情里的“触发值 vs 阈值”可视化） ---------- */
+  .cmp { min-width: 190px; }
+  .cmp-track {
+    position: relative; height: 10px; border-radius: 5px;
+    background: rgba(255,255,255,.07); overflow: hidden;
+  }
+  .cmp-fill { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 5px; }
+  .cmp-th {
+    position: absolute; top: -3px; bottom: -3px; width: 2px;
+    background: #ffd166; box-shadow: 0 0 4px rgba(255,209,102,.9);
+  }
+  .cmp-legend { margin-top: 5px; font-size: 11px; color: var(--muted); line-height: 1.5; }
+  .over-pct { font-weight: 700; }
+
+  /* ---------- 演练台：剧本卡片、注入滑块、步骤进度 ---------- */
+  .demo-item .steps { margin: 6px 0 0; padding-left: 18px; font-size: 11.5px; color: var(--muted); line-height: 1.65; }
+  .demo-item .steps li.done { color: #6fd39a; }
+  .demo-item .steps li.now { color: #ffd166; font-weight: 600; }
+  .demo-item .run-row { display: flex; gap: 8px; align-items: center; margin-top: 10px; }
+  /* 测点级注入：逐测点卡片 + 阈值刻度轴 + 越限预判 */
+  .spec-tools { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 11px; }
+  .spec-tools .muted { font-size: 11.5px; }
+  .spec-tools .grow { flex: 1; }
+  .spec-list { display: flex; flex-direction: column; gap: 9px; }
+  .spec-card {
+    border: 1px solid var(--line); border-radius: 8px; padding: 9px 11px;
+    background: rgba(255,255,255,.015); transition: border-color .15s;
+  }
+  .spec-card.held { border-color: #6b5a1f; background: rgba(255,209,102,.055); }
+  .spec-card.firing { border-color: #7a2b2b; background: rgba(192,0,0,.07); }
+  .spec-head { display: flex; align-items: baseline; gap: 7px; font-size: 12.5px; flex-wrap: wrap; }
+  .spec-head .nm { color: var(--text); font-weight: 600; }
+  .spec-head .meta { color: var(--muted); font-size: 10.5px; }
+  .spec-head .cur { margin-left: auto; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 11.5px; color: #9fd0ff; }
+  .spec-head .held-tag { font-size: 10px; color: #ffd166; border: 1px solid #6b5a1f; border-radius: 4px; padding: 0 4px; }
+  .spec-head .q-tag { font-size: 10px; color: #b0a0d0; border: 1px solid #4a3f63; border-radius: 4px; padding: 0 4px; }
+
+  /* 阈值刻度轴：轨道 + 分级刻度线 + 注入值游标 */
+  .axis { position: relative; height: 27px; margin: 7px 0 0; }
+  .axis .track { position: absolute; left: 0; right: 0; top: 7px; height: 3px; background: #24344d; border-radius: 2px; }
+  .axis .mk { position: absolute; top: 0; width: 1px; height: 17px; background: #6b7a90; }
+  .axis .mk i { position: absolute; top: 15px; font-size: 8.5px; font-style: normal; color: #8b9ab0;
+    transform: translateX(-50%); white-space: nowrap; }
+  .axis .mk.l1 { background: #c00000; box-shadow: 0 0 4px rgba(192,0,0,.8); }
+  .axis .mk.l1 i { color: #ff8a8a; }
+  .axis .mk.l2 { background: #ed7d31; }
+  .axis .mk.l2 i { color: #ffb377; }
+  .axis .mk.l3 { background: #2e75b6; }
+  .axis .mk.l3 i { color: #7fb6e8; }
+  .axis .pin { position: absolute; top: 2px; width: 2px; height: 14px; background: #58a6ff;
+    box-shadow: 0 0 6px rgba(88,166,255,.95); transform: translateX(-1px); }
+  .axis .pin.over { background: #ff8a8a; box-shadow: 0 0 6px rgba(255,138,138,.95); }
+
+  .spec-input { display: flex; align-items: center; gap: 9px; margin-top: 2px; }
+  .spec-input input[type="range"] { flex: 1; min-width: 80px; accent-color: #58a6ff; }
+  .spec-input input[type="number"] { width: 68px; text-align: right; font-family: ui-monospace, Menlo, Consolas, monospace; }
+  .spec-input .unit { font-size: 11px; color: var(--muted); min-width: 30px; }
+  .spec-foot { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
+  .spec-foot select { font-size: 11px; padding: 3px 5px; border-radius: 5px; }
+  .spec-foot button { font-size: 11.5px; padding: 4px 10px; }
+  .spec-foot .pred { font-size: 11px; margin-left: auto; text-align: right; }
+  .pred.hit1 { color: #ff8a8a; }
+  .pred.hit2 { color: #ffb377; }
+  .pred.hit3 { color: #7fb6e8; }
+  .pred.warn { color: #ffd166; }
+  .pred.safe { color: #6fd39a; }
+  .sw-row { display: inline-flex; gap: 0; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+  .sw-row button { border: 0; border-radius: 0; font-size: 11.5px; padding: 4px 12px; background: transparent; }
+  .sw-row button.on { background: #2e75b6; color: #fff; }
+  .sw-row button.on.closed { background: #2b4a6b; }
+  .demo-item h3 .tag { font-size: 10.5px; padding: 1px 6px; border-radius: 4px; margin-left: 6px; vertical-align: middle;
+    background: rgba(88,166,255,.16); color: #8fc2ff; font-weight: 500; }
+
+  /* ---------- 轻提示 ---------- */
+  #toast {
+    position: fixed; right: 22px; bottom: 22px; z-index: 60; display: flex;
+    flex-direction: column; gap: 8px; align-items: flex-end;
+    pointer-events: none;      /* 提示不拦截点击，避免挡住演练台按钮 */
+  }
+  #toast .item {
+    background: #1b2c4a; border: 1px solid #3a4f74; color: var(--text);
+    padding: 10px 14px; border-radius: 8px; font-size: 13px; box-shadow: 0 6px 20px rgba(0,0,0,.35);
+  }
+  #toast .item.err { border-color: #8a2b2b; background: #3a1a1a; }
+
+  /* ---------- 窄窗口适配：侧栏下沉、画布降高，避免表格与图表被挤扁 ---------- */
+  @media (max-width: 900px) {
+    main { padding: 14px; }
+    .twin-wrap { grid-template-columns: 1fr; }
+    #twinCanvas { height: 360px; }
+    .side { margin-top: 4px; }
+    .stat { min-width: 104px; padding: 10px 12px; }
+    .stat .v { font-size: 18px; }
+    header, nav { padding-left: 14px; padding-right: 14px; }
+  }
+  @media (max-width: 560px) {
+    .cards { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
+    .demo-grid { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+
+<!-- ======================= 登录 ======================= -->
+<div id="login">
+  <div class="login-box">
+    <h1>实验室安全监测与数字孪生预警系统</h1>
+    <p class="sub">Laboratory Safety Supervision &amp; Digital Twin · 演示控制台</p>
+    <div class="field">
+      <label>登录账号</label>
+      <input id="username" value="admin" autocomplete="username" />
+    </div>
+    <div class="field">
+      <label>登录口令</label>
+      <input id="password" type="password" value="123456" autocomplete="current-password" />
+    </div>
+    <div class="field">
+      <label>验证码</label>
+      <div class="captcha-row">
+        <input id="captchaCode" placeholder="请输入右侧算式结果" />
+        <img id="captchaImg" alt="验证码" title="点击刷新" />
+      </div>
+    </div>
+    <div class="err" id="loginErr"></div>
+    <button class="primary" style="width:100%;margin-top:6px" onclick="doLogin()">登 录</button>
+    <div class="hint">
+      演示账号：admin / teacher / inspector，口令均为 123456<br />
+      三个角色分别对应系统管理员、实验室负责人、巡检员，可见实验室范围不同。
+    </div>
+  </div>
+</div>
+
+<!-- ======================= 主界面 ======================= -->
+<div id="app">
+  <header>
+    <div class="logo">LSS <span>实验室安全监测 · 数字孪生</span></div>
+    <div class="spacer"></div>
+    <div class="who" id="who"></div>
+    <button onclick="logout()">退出</button>
+  </header>
+
+  <nav>
+    <a data-page="dashboard" class="active">实时看板</a>
+    <a data-page="alarms">告警中心</a>
+    <a data-page="twin">数字孪生</a>
+    <a data-page="demo">演练台</a>
+  </nav>
+
+  <main>
+    <!-- ===================== 实时看板 ===================== -->
+    <section id="page-dashboard">
+      <div class="toolbar">
+        <select id="labSelect" onchange="onLabChange()"></select>
+        <span class="muted" id="dashMeta"></span>
+        <div class="grow"></div>
+        <button onclick="loadDashboard()">刷新</button>
+      </div>
+
+      <div class="stat-bar" id="dashStats"></div>
+
+      <!-- 实验室风险概览：固有等级是静态的，动态评分每次按实时数据重算 -->
+      <div class="panel">
+        <div class="panel-head">
+          <h3>实验室风险概览</h3>
+          <span class="muted" id="riskMeta"></span>
+          <div class="grow"></div>
+        </div>
+        <div class="table-scroll">
+          <table class="compact risk">
+            <thead>
+              <tr>
+                <th>实验室</th><th>固有等级</th><th>动态评分</th><th>判定</th><th>测点</th>
+                <th>一级</th><th>二级</th><th>三级</th><th>可疑</th><th>数据中断</th>
+                <th>主要风险来源</th>
+              </tr>
+            </thead>
+            <tbody id="riskBody"></tbody>
+          </table>
+        </div>
+        <div class="panel-note">
+          评分 = 固有底分（按 t_lab.risk_level）+ 告警加权（一级 26 / 二级 13 / 三级 5，上限 52）
+          + 可疑数据（每条 3 分，上限 12）+ 数据中断（每个断线测点 2.5 分，上限 12），满分 100，每 5 秒重算。
+          点击任意一行可把下方看板切到该实验室。
+        </div>
+      </div>
+
+      <div class="cards" id="cards"></div>
+
+      <!-- 测点数据表：把卡片上的同一个数按“表”再看一遍，便于答辩时逐列核对 -->
+      <div class="panel">
+        <div class="panel-head">
+          <h3>测点数据表</h3>
+          <span class="muted" id="dashTableMeta"></span>
+          <div class="grow"></div>
+        </div>
+        <div class="table-scroll">
+          <table class="compact">
+            <thead>
+              <tr>
+                <th>测点编码</th><th>测点名称</th><th>设备编号</th><th>当前值</th>
+                <th>单位</th><th>质量位</th><th>告警等级</th><th>数据时间</th><th>平面坐标</th>
+              </tr>
+            </thead>
+            <tbody id="dashBody"></tbody>
+          </table>
+        </div>
+        <div class="panel-note">
+          质量位 0 = 正常，1 = 可疑（越量程、跳变被拦或网关标记）；可疑数据不参与规则判定。
+          “告警等级”取该测点<b>未关闭</b>告警的最高级别——按安全管理要求，指标回落也<b>不会自动关单</b>，
+          必须经管理员复核后手工关闭，因此可能出现“当前值正常但告警仍挂账”的情况。
+        </div>
+      </div>
+
+      <!-- 历史曲线 + 统计摘要 -->
+      <div id="curveBox" class="hide">
+        <div class="toolbar" style="margin-bottom:8px">
+          <strong id="curveTitle"></strong>
+          <div class="grow"></div>
+          <select id="curveRange" onchange="reloadCurve()">
+            <option value="120">近 2 小时（原始点）</option>
+            <option value="1440">近 24 小时（1 分钟降采样）</option>
+          </select>
+        </div>
+        <div class="legend">
+          <span><i style="background:#58a6ff"></i>正常采样（连续成线）</span>
+          <span><i style="background:#6b7c95"></i>可疑采样 q=1（灰点、断开不连线）</span>
+          <span><i style="background:#ed7d31"></i>均值参考线</span>
+        </div>
+        <canvas id="curveCanvas"></canvas>
+        <div class="curve-stats" id="curveStats"></div>
+      </div>
+    </section>
+
+    <!-- ===================== 告警中心 ===================== -->
+    <section id="page-alarms" class="hide">
+      <div class="toolbar">
+        <select id="alarmLab" onchange="onAlarmFilter()"></select>
+        <select id="alarmLevel" onchange="onAlarmFilter()">
+          <option value="">全部等级</option>
+          <option value="1">一级</option>
+          <option value="2">二级</option>
+          <option value="3">三级</option>
+        </select>
+        <select id="alarmStatus" onchange="onAlarmFilter()">
+          <option value="">全部状态</option>
+          <option value="0">待确认</option>
+          <option value="1">处置中</option>
+          <option value="2">已关闭</option>
+        </select>
+        <button onclick="loadAlarms()">查询</button>
+        <button onclick="resetAlarmFilter()">重置</button>
+        <div class="grow"></div>
+        <button onclick="exportReport()">导出 Excel 报表</button>
+      </div>
+
+      <div class="stat-bar" id="alarmStats"></div>
+
+      <div class="panel" style="margin-top:0">
+        <div class="panel-head">
+          <h3>告警分布（按等级 / 状态）</h3>
+          <span class="muted" id="barMeta">近 7 天，随上方实验室筛选联动</span>
+        </div>
+        <canvas id="barCanvas"></canvas>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head">
+          <h3>告警列表</h3>
+          <span class="muted" id="alarmMeta"></span>
+          <div class="grow"></div>
+          <span class="muted">点击表头「触发时间 / 等级 / 重复」可排序当前页</span>
+        </div>
+        <div class="table-scroll">
+          <table class="compact alarm">
+            <thead>
+              <tr>
+                <th>告警编号</th>
+                <th>实验室</th>
+                <th>测点 / 设备</th>
+                <th class="sortable" data-sort="level">等级<span class="arrow" id="arrow-level"></span></th>
+                <th>触发值 / 阈值</th>
+                <th class="sortable" data-sort="alarmTime">触发时间<span class="arrow" id="arrow-alarmTime"></span></th>
+                <th>最后命中</th>
+                <th class="sortable" data-sort="repeatCount">重复<span class="arrow" id="arrow-repeatCount"></span></th>
+                <th>状态 / 处置结论</th>
+                <th>处置耗时</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody id="alarmBody"></tbody>
+          </table>
+        </div>
+        <div class="toolbar" style="margin:12px 0 0">
+          <span class="muted" id="alarmPageMeta"></span>
+          <div class="grow"></div>
+          <select id="alarmPageSize" onchange="onPageSizeChange()">
+            <option value="10">每页 10 条</option>
+            <option value="20">每页 20 条</option>
+            <option value="50">每页 50 条</option>
+          </select>
+          <button onclick="alarmGo('first')">首页</button>
+          <button onclick="alarmPage(-1)">上一页</button>
+          <button onclick="alarmPage(1)">下一页</button>
+          <button onclick="alarmGo('last')">末页</button>
+          <input id="alarmJump" type="number" min="1" style="width:74px" placeholder="页码" />
+          <button onclick="alarmGo('jump')">跳转</button>
+        </div>
+        <div class="panel-note">
+          <b>口径说明：</b>「未关闭」= 待确认 + 处置中，看板顶部的“未关闭告警 N 条”与风险概览里的一/二/三级告警数都按这个口径统计；
+          「已关闭」= 历史归档，只出现在本列表，不再计入未关闭数与风险评分。列表总数因此天然大于未关闭数。
+          同一条告警在 300 s 窗口内反复命中，只累加「重复」与刷新「最后命中」，不新增记录（BR-005 去抖合并）。
+          点「详情」可看阈值比对条，并一键跳到数字孪生定位该测点。
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== 数字孪生 ===================== -->
+    <section id="page-twin" class="hide">
+      <div class="toolbar">
+        <select id="twinLab" onchange="loadTwin()"></select>
+        <span class="muted" id="twinMeta"></span>
+        <div class="grow"></div>
+        <button id="twinModeLab" class="active" onclick="setTwinMode('lab')">单间精模</button>
+        <button id="twinModeFloor" onclick="setTwinMode('floor')">全楼总览</button>
+        <button onclick="twinView('iso')">等轴</button>
+        <button onclick="twinView('top')">俯视</button>
+        <button onclick="twinView('front')">低角</button>
+        <button id="twinAutoBtn" onclick="toggleTwinAuto()">暂停自转</button>
+        <button onclick="loadTwin()">刷新</button>
+      </div>
+      <div class="twin-wrap">
+        <div>
+          <canvas id="twinCanvas"></canvas>
+          <div class="twin-tip">拖拽旋转 · 滚轮缩放 · 双击复位 · 点击设备查看右侧详情（全楼视图下点击设备切入该实验室）</div>
+        </div>
+        <div class="side">
+          <h3>点位详情</h3>
+          <div id="pointDetail" class="muted">点击模型上的设备或下方清单行查看详情</div>
+          <h3 style="margin-top:18px">本室布点</h3>
+          <!-- 2026-12-25：由 renderTwinModels() 按当前实验室真实设备动态生成，
+               高度取自 installZ()（与后端 TwinServiceImpl.installZ 同一口径），
+               鼠标悬停可看该类型的布设依据。全楼视图下变成分间设备/点数汇总。 -->
+          <div id="twinModelList" class="muted">选择实验室后显示布点</div>
+          <h3 style="margin-top:18px">图例</h3>
+          <div class="row"><span><i class="dot l1"></i>一级告警</span><span>#C00000</span></div>
+          <div class="row"><span><i class="dot l2"></i>二级告警</span><span>#ED7D31</span></div>
+          <div class="row"><span><i class="dot l3"></i>三级告警</span><span>#2E75B6</span></div>
+          <div class="row"><span><i class="dot"></i>正常</span><span>#35C07F</span></div>
+          <div class="row"><span>灰色虚环</span><span>数据过期/离线</span></div>
+          <div class="row"><span>地面光斑</span><span>设备落位投影</span></div>
+        </div>
+      </div>
+
+      <!-- 点位清单：与模型双向联动 -->
+      <div class="panel">
+        <div class="panel-head">
+          <h3>点位清单</h3>
+          <span class="muted" id="twinTableMeta"></span>
+        </div>
+        <div class="table-scroll">
+          <table class="compact">
+            <thead>
+              <tr>
+                <th>#</th><th>测点</th><th>设备编号</th><th>设备类型</th><th>安装高度</th>
+                <th>当前值</th><th>单位</th><th>状态</th><th>质量位</th><th>数据时间</th><th>坐标 (x, y)</th>
+              </tr>
+            </thead>
+            <tbody id="twinBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================== 演练台 ===================== -->
+    <section id="page-demo" class="hide">
+      <div class="toolbar">
+        <select id="demoLab" onchange="onDemoLabChange()"></select>
+        <span class="muted">剧本与注入都走真实接入链路，四个窗口会同步变化</span>
+        <div class="grow"></div>
+        <span class="muted" id="demoStat">本次已受理 0 条 / 拒绝 0 条</span>
+        <button onclick="clearLog()">清空日志</button>
+        <button class="danger" onclick="resetDemo()">一键复位</button>
+      </div>
+
+      <div class="panel" style="margin-top:0">
+        <div class="panel-head">
+          <h3>一键演练剧本</h3>
+          <span class="muted" id="scriptMeta">点「播放」按步骤自动执行，执行中可切到其它窗口观察</span>
+        </div>
+        <div class="demo-grid" id="scriptGrid"></div>
+        <div class="panel-note">
+          剧本 = 有序的步骤序列（注入 → 等待 → 复核 → 复位）。每个步骤都会写日志并刷新看板，
+          答辩时可以一边播放一边切到实时看板看曲线、切到告警中心看告警与去抖合并、切到数字孪生看设备变色。
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head">
+          <h3>测点级手动注入</h3>
+          <span class="muted" id="injectMeta">量程、阈值与当前值均由后端下发</span>
+          <div class="grow"></div>
+          <button onclick="loadInjectSpec(true)">刷新规格</button>
+        </div>
+        <div class="spec-tools">
+          <span class="muted" id="specGlobal">—</span>
+          <div class="grow"></div>
+          <button onclick="presetCombo()">填入复合越限预设</button>
+          <button onclick="releaseAll()">全部恢复基线</button>
+        </div>
+        <div class="spec-list" id="specList">
+          <div class="empty-cell">加载测点规格中…</div>
+        </div>
+        <div class="panel-note">
+          <b>怎么读这张表</b>：每个测点一张卡。轴上彩线是规则里的分级阈值（红线一级、橙线二级、蓝线三级），
+          蓝针是你的注入值，滑过哪条线就会命中哪一级。<br />
+          <b>三个坑都在卡上标好了</b>：① 注入值超出量程 → 判可疑、不参与告警；
+          ② 与当前值跨度超过量程的 60%（demo 放宽值）→ 被判跳变可疑，需分两步抬升；
+          ③ 带「持续 N 秒」的规则（门磁 30 s、温度二级 60 s、湿度二级 300 s）必须选「保持」，
+          否则 10 秒后的自动脉冲会把值冲回基线、计时清零，永远触发不了。
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head">
+          <h3>本次演练产出</h3>
+          <span class="muted" id="demoOutMeta">该实验室最近 8 条告警</span>
+          <div class="grow"></div>
+          <button onclick="loadDemoOutput()">刷新</button>
+        </div>
+        <div class="table-scroll">
+          <table class="compact">
+            <thead>
+              <tr>
+                <th>告警编号</th><th>测点</th><th>等级</th><th>触发值 / 阈值</th>
+                <th>触发时间</th><th>重复</th><th>状态</th><th>操作</th>
+              </tr>
+            </thead>
+            <tbody id="demoOut"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div id="log" style="margin-top:16px"></div>
+    </section>
+  </main>
+</div>
+
+<!-- ======================= 告警详情弹窗（竖排字段表） ======================= -->
+<div id="modal" class="modal hide" onclick="if(event.target===this)closeModal()">
+  <div class="modal-box">
+    <div class="modal-head">
+      <h3 id="modalTitle">告警详情</h3>
+      <div class="grow"></div>
+      <button onclick="closeModal()">关闭</button>
+    </div>
+    <table class="kv"><tbody id="modalBody"></tbody></table>
+    <div class="modal-actions" id="modalActions"></div>
+  </div>
+</div>
+
+<div id="toast"></div>
+
+<script>
+/* ==========================================================================
+   0. 通用工具：转义、时间/时长格式化、标签渲染
+   —— 所有来自接口的文本都先过 esc()，避免测点名、处置说明里的特殊字符破版
+   ========================================================================== */
+const LEVEL_COLOR = { 1: '#c00000', 2: '#ed7d31', 3: '#2e75b6' };
+
+function esc(v) {
+  if (v === null || v === undefined) return '';
+  return String(v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+/** 接口时间统一成 yyyy-MM-dd HH:mm:ss；参数保留 19 位截断，兼容带 T 的 ISO 串 */
+function fmtTime(v) {
+  if (!v) return '-';
+  return String(v).replace('T', ' ').slice(0, 19);
+}
+function fmtHm(v) {
+  if (!v) return '-';
+  return String(v).replace('T', ' ').slice(11, 16);
+}
+/** 秒 → 人读时长 */
+function fmtDur(sec) {
+  if (sec === null || sec === undefined || sec === '') return '-';
+  const s = Number(sec);
+  if (isNaN(s)) return '-';
+  if (s < 60) return s + ' 秒';
+  if (s < 3600) return Math.floor(s / 60) + ' 分 ' + Math.round(s % 60) + ' 秒';
+  return Math.floor(s / 3600) + ' 时 ' + Math.round((s % 3600) / 60) + ' 分';
+}
+/** 数值展示：空值给 "--"，浮点误差统一收敛到 2 位小数（模拟器会产出 4.5976923... 这种长尾） */
+function numText(v) {
+  if (v === null || v === undefined || v === '') return '--';
+  const n = Number(v);
+  if (isNaN(n)) return String(v);
+  return String(parseFloat(n.toFixed(2)));
+}
+function levelTag(level, label) {
+  if (!level) return '<span class="muted">正常</span>';
+  return '<span class="tag lv' + level + '">' + esc(label || (level + ' 级')) + '</span>';
+}
+function statusTag(status, label) {
+  return '<span class="tag st' + status + '">' + esc(label || '') + '</span>';
+}
+/** 90 s 没新数据就提示“数据暂停”（BR-010 的看板侧表现） */
+function isStale(ts) {
+  if (!ts) return true;
+  const t = new Date(String(ts).replace(' ', 'T')).getTime();
+  if (isNaN(t)) return true;
+  return Date.now() - t > 90000;
+}
+
+/* ==========================================================================
+   1. 基础设施：状态、请求封装、轻提示、日志
+   ========================================================================== */
+const state = {
+  token: localStorage.getItem('lss_token') || '',
+  me: null,
+  labs: [],
+  labId: null,
+  dashList: [],
+  currentMetric: null,
+  curve: null,
+  curveHover: -1,
+  alarmLabId: '',
+  alarmPageNo: 1,
+  alarmPageSize: 10,
+  alarmTotal: 0,
+  alarmSortKey: 'alarmTime',
+  alarmSortDir: 'desc',
+  alarmSummary: null,
+  modalAlarm: null,
+  twinLabId: null,
+  twinPoints: [],
+  twinSelected: -1,
+  twinWs: null,
+  // 3D 轨道相机：theta 方位角、phi 俯仰角、zoom 缩放倍率（1 = 自动适配房间）、auto 自动摆动
+  twinCam: { theta: 0.78, phi: 0.46, zoom: 1, auto: true, t: 0 },
+  twinRaf: null,
+  twinLabName: '',
+  twinBuilding: '',
+  // 孪生视图模式：lab 单间精模 / floor 全楼总览（5 间实验室并排）
+  twinMode: 'lab',
+  twinAll: [],
+  twinRoom: { w: 12, d: 9, h: 3.2, ox: 0, oy: 0 },
+  riskList: [],
+  demoStat: { accepted: 0, rejected: 0 },
+  demoTimer: null,
+  // 演练台：独立选择实验室（不跟着看板走）、测点缓存、当前剧本与步骤
+  demoLabId: null,
+  demoPoints: [],
+  // 注入规格（量程 + 分级阈值 + 当前值）与用户已改但未注入的值，换实验室时清空
+  spec: null,
+  specEdits: {},
+  scriptRun: null,
+  scriptStep: -1
+};
+
+/** 统一请求：自动带令牌、统一解包 Result、401 时退回登录页 */
+async function api(path, options = {}) {
+  const opt = Object.assign({ headers: {} }, options);
+  opt.headers = Object.assign({ 'Content-Type': 'application/json' }, opt.headers);
+  if (state.token) opt.headers['Authorization'] = 'Bearer ' + state.token;
+  if (opt.body && typeof opt.body !== 'string') opt.body = JSON.stringify(opt.body);
+  const resp = await fetch(path, opt);
+  if (resp.status === 401) { logout(); throw new Error('登录已过期，请重新登录'); }
+  const text = await resp.text();
+  let json;
+  try { json = text ? JSON.parse(text) : {}; } catch (e) { throw new Error('响应不是合法 JSON：' + text.slice(0, 120)); }
+  if (json.code && json.code !== '1000') throw new Error(json.message || ('业务失败：' + json.code));
+  return json.data;
+}
+
+function toast(msg, isErr) {
+  const box = document.getElementById('toast');
+  const el = document.createElement('div');
+  el.className = 'item' + (isErr ? ' err' : '');
+  el.textContent = msg;
+  box.appendChild(el);
+  setTimeout(() => el.remove(), 3200);
+}
+
+function log(msg) {
+  const box = document.getElementById('log');
+  const line = '[' + new Date().toLocaleTimeString() + '] ' + msg;
+  box.textContent = line + '\n' + box.textContent;
+}
+function clearLog() {
+  document.getElementById('log').textContent = '';
+  log('日志已清空');
+}
+
+/* ==========================================================================
+   2. 登录 / 验证码
+   ========================================================================== */
+async function loadCaptcha() {
+  try {
+    const data = await api('/api/auth/captcha');
+    document.getElementById('captchaImg').src = data.image;
+    document.getElementById('captchaImg').dataset.captchaId = data.captchaId;
+  } catch (e) {
+    document.getElementById('loginErr').textContent = '验证码加载失败：' + e.message;
+  }
+}
+
+async function doLogin() {
+  const err = document.getElementById('loginErr');
+  err.textContent = '';
+  const body = {
+    username: document.getElementById('username').value.trim(),
+    password: document.getElementById('password').value,
+    captchaId: document.getElementById('captchaImg').dataset.captchaId,
+    captchaCode: document.getElementById('captchaCode').value.trim()
+  };
+  try {
+    const data = await api('/api/auth/login', { method: 'POST', body });
+    state.token = data.accessToken;
+    localStorage.setItem('lss_token', state.token);
+    await boot();
+  } catch (e) {
+    err.textContent = e.message;
+    loadCaptcha();
+  }
+}
+
+function logout() {
+  if (state.token) api('/api/auth/logout', { method: 'POST' }).catch(() => {});
+  localStorage.removeItem('lss_token');
+  state.token = '';
+  location.reload();
+}
+
+/* ==========================================================================
+   3. 启动：拿当前用户、实验室列表，进入看板
+   ========================================================================== */
+async function boot() {
+  try {
+    state.me = await api('/api/auth/me');
+  } catch (e) {
+    return; // api() 已处理 401
+  }
+  document.getElementById('login').classList.add('hide');
+  document.getElementById('app').style.display = 'block';
+  document.getElementById('who').textContent = state.me.realName + '（' + state.me.roleName + '）';
+
+  state.labs = await api('/api/lab/list');
+  fillLabSelect('labSelect');
+  fillLabSelect('twinLab');
+  fillLabSelect('alarmLab', true);
+  fillLabSelect('demoLab');
+
+  state.labId = state.labs.length ? state.labs[0].id : null;
+  state.twinLabId = state.labId;
+  state.demoLabId = state.labId;
+  if (state.labId) document.getElementById('labSelect').value = state.labId;
+  if (state.twinLabId) document.getElementById('twinLab').value = state.twinLabId;
+  if (state.demoLabId) document.getElementById('demoLab').value = state.demoLabId;
+  renderScriptGrid();
+
+  loadDashboard();
+  state.demoTimer = setInterval(() => {
+    if (!document.getElementById('page-dashboard').classList.contains('hide')) loadDashboard(true);
+  }, 5000);
+}
+
+/** 实验室下拉；withAll=true 时额外补一个“全部实验室” */
+/* 风险等级 1/2/3 对应 低/中/高。旧版这里写成 riskLevel >= 2 就标“高风险”，
+   结果 2 级（中风险）的 A302/A303/A305 也被标成高风险，五个下拉项看起来一模一样 */
+const LAB_RISK_TEXT = ['', '（低风险）', '（中风险）', '（高风险）'];
+function fillLabSelect(id, withAll) {
+  const sel = document.getElementById(id);
+  const opts = state.labs.map(l =>
+    '<option value="' + l.id + '">' + esc(l.labCode + ' ' + l.labName) +
+    (LAB_RISK_TEXT[l.riskLevel] || '') + '</option>');
+  sel.innerHTML = (withAll ? '<option value="">全部实验室</option>' : '') + opts.join('');
+}
+
+function onLabChange() {
+  state.labId = Number(document.getElementById('labSelect').value);
+  loadDashboard();
+}
+
+/* 顶部导航：抽成 navTo()，告警详情里的“在孪生中定位”也要复用它 */
+function navTo(page) {
+  document.querySelectorAll('nav a').forEach(x => x.classList.toggle('active', x.dataset.page === page));
+  ['dashboard', 'alarms', 'twin', 'demo'].forEach(p =>
+    document.getElementById('page-' + p).classList.toggle('hide', p !== page));
+  if (page === 'dashboard') loadDashboard();
+  if (page === 'alarms') { loadAlarms(); loadAlarmSummary(); }
+  if (page === 'twin') { loadTwin(); startTwinLoop(); }
+  if (page === 'demo') { loadDemoHistory(); }
+}
+document.querySelectorAll('nav a').forEach(a => {
+  a.onclick = () => navTo(a.dataset.page);
+});
+
+/* ==========================================================================
+   4. 实时看板：统计条 + 卡片 + 测点数据表
+   ========================================================================== */
+async function loadDashboard(silent) {
+  if (!state.labId) return;
+  try {
+    const list = await api('/api/dashboard/latest?labId=' + state.labId);
+    state.dashList = list;
+    renderDashCards(list);
+    renderDashTable(list);
+    renderDashStats(list);
+    if (!silent) document.getElementById('dashMeta').textContent = '每 5 秒自动刷新 · ' + new Date().toLocaleTimeString();
+    loadLabRisk();
+    // 未关闭告警单独取一次，失败不影响主表
+    api('/api/dashboard/open-count?labId=' + state.labId).then(r => {
+      const el = document.getElementById('stat-open');
+      if (el) el.innerHTML = r.open + '<small>条</small>';
+    }).catch(() => {});
+  } catch (e) {
+    document.getElementById('dashMeta').textContent = '加载失败：' + e.message;
+  }
+}
+
+function renderDashStats(list) {
+  const alarmed = list.filter(m => m.level > 0).length;
+  const suspicious = list.filter(m => m.quality === 1).length;
+  const stale = list.filter(m => !m.ts || isStale(m.ts)).length;
+  document.getElementById('dashStats').innerHTML =
+    statCell('测点数量', list.length, '个') +
+    statCell('正在告警', alarmed, '个') +
+    statCell('可疑数据', suspicious, '个') +
+    statCell('无数据/暂停', stale, '个') +
+    '<div class="stat"><div class="k">未关闭告警</div><div class="v" id="stat-open">--<small>条</small></div></div>';
+}
+
+function statCell(k, v, unit) {
+  return '<div class="stat"><div class="k">' + k + '</div><div class="v">' + v +
+    (unit ? '<small>' + unit + '</small>' : '') + '</div></div>';
+}
+
+/* ---------------- 实验室风险概览 ---------------- */
+
+/** 拉取全楼风险画像；失败只提示，不影响主表 */
+async function loadLabRisk() {
+  try {
+    const list = await api('/api/dashboard/lab-risk');
+    state.riskList = list;
+    renderLabRisk(list);
+  } catch (e) {
+    const meta = document.getElementById('riskMeta');
+    if (meta) meta.textContent = '风险评估加载失败：' + e.message;
+  }
+}
+
+function renderLabRisk(list) {
+  // 全楼综合指数：按测点数加权平均，未布点的实验室权重按 1 计，避免“零测点拉低平均”
+  let weighted = 0, weightSum = 0;
+  list.forEach(r => {
+    const w = Math.max(1, r.metricCount);
+    weighted += r.score * w;
+    weightSum += w;
+  });
+  const overall = weightSum ? Math.round(weighted / weightSum) : 0;
+  const overallGrade = overall >= 70 ? '极高' : overall >= 50 ? '高' : overall >= 28 ? '中' : '低';
+  const worst = list.length ? list[0] : null;
+  document.getElementById('riskMeta').textContent =
+    '共 ' + list.length + ' 间 · 全楼综合风险指数 ' + overall + '（' + overallGrade + '）' +
+    (worst ? ' · 当前最高：' + worst.labName + ' ' + worst.score + ' 分' : '');
+
+  document.getElementById('riskBody').innerHTML = list.map(r => {
+    const lvText = ['', '低', '中', '高'][r.staticLevel] || '-';
+    const lvColor = ['', '#35c07f', '#2e75b6', '#ed7d31'][r.staticLevel] || '#8fa3bf';
+    const cell = (n, color) => '<td class="mono"' + (n ? ' style="color:' + color + ';font-weight:600"' : ' style="color:#5f6b7d"') + '>' + n + '</td>';
+    return '<tr data-lab="' + r.labId + '"' + (r.labId === state.labId ? ' class="sel"' : '') + '>' +
+      '<td>' + esc(r.labCode) + '<div class="sub">' + esc(r.labName) + '</div></td>' +
+      '<td style="color:' + lvColor + '">' + lvText + '</td>' +
+      '<td><div class="score-bar"><i style="width:' + Math.min(100, r.score) + '%;background:' + r.gradeColor + '"></i></div>' +
+        '<span class="score-num" style="color:' + r.gradeColor + '">' + r.score + '</span></td>' +
+      '<td><span class="tag" style="background:' + r.gradeColor + '">' + esc(r.grade) + '</span></td>' +
+      '<td class="mono">' + r.metricCount + '</td>' +
+      cell(r.alarmL1, '#c00000') + cell(r.alarmL2, '#ed7d31') + cell(r.alarmL3, '#2e75b6') +
+      cell(r.suspectCount, '#e0b341') + cell(r.staleCount, '#8fa3bf') +
+      '<td class="risk-reason">' + esc(r.topReason) + '</td>' +
+      '</tr>';
+  }).join('') || '<tr><td colspan="11" class="empty-cell">暂无可评估的实验室</td></tr>';
+}
+
+/* 点风险行 = 切到该实验室看明细 */
+document.getElementById('riskBody').onclick = ev => {
+  const tr = ev.target.closest('tr[data-lab]');
+  if (!tr) return;
+  state.labId = Number(tr.dataset.lab);
+  document.getElementById('labSelect').value = state.labId;
+  loadDashboard();
+};
+
+function renderDashCards(list) {
+  document.getElementById('cards').innerHTML = list.map(m => {
+    const lv = m.level || 0;
+    const timeText = !m.ts ? '无数据' : (isStale(m.ts) ? '数据暂停' : fmtHm(m.ts));
+    return '<div class="card ' + (lv ? 'l' + lv : '') + '" data-metric="' + m.metricId + '">' +
+      '<div class="name"><i class="dot ' + (lv ? 'l' + lv : '') + '"></i>' + esc(m.name) + '</div>' +
+      '<div class="val">' + esc(numText(m.value)) + '<small>' + esc(m.unit || '') + '</small></div>' +
+      '<div class="foot"><span>' + esc(m.devCode) + '</span><span>' + timeText + '</span></div>' +
+      '</div>';
+  }).join('') || '<div class="muted">该实验室暂无测点</div>';
+}
+
+function renderDashTable(list) {
+  document.getElementById('dashTableMeta').textContent = '共 ' + list.length + ' 行 · 点击卡片可看该测点历史曲线';
+  document.getElementById('dashBody').innerHTML = list.map(m =>
+    '<tr class="dash-row" data-metric="' + m.metricId + '" style="cursor:pointer">' +
+    '<td class="mono">' + esc(m.metricCode) + '</td>' +
+    '<td>' + esc(m.name) + '</td>' +
+    '<td class="mono">' + esc(m.devCode) + '</td>' +
+    '<td><strong>' + esc(numText(m.value)) + '</strong></td>' +
+    '<td>' + esc(m.unit || '-') + '</td>' +
+    '<td>' + (m.quality === 1 ? '<span class="tag q1">可疑</span>' : '<span class="tag q0">正常</span>') + '</td>' +
+    '<td>' + levelTag(m.level, m.level ? ['', '一级', '二级', '三级'][m.level] : '') + '</td>' +
+    '<td class="mono">' + (m.ts ? fmtTime(m.ts) : '-') +
+      (m.ts && isStale(m.ts) ? ' <span class="sub">(暂停)</span>' : '') + '</td>' +
+    '<td class="mono">' + esc(numText(m.coordX)) + ', ' + esc(numText(m.coordY)) + '</td>' +
+    '</tr>'
+  ).join('') || '<tr><td colspan="9" class="empty-cell">该实验室暂无测点</td></tr>';
+}
+
+/* 卡片与数据表行都通过事件委托打开曲线 */
+document.getElementById('cards').onclick = ev => {
+  const card = ev.target.closest('.card');
+  if (card) showCurve(Number(card.dataset.metric));
+};
+document.getElementById('dashBody').onclick = ev => {
+  const tr = ev.target.closest('tr[data-metric]');
+  if (tr) showCurve(Number(tr.dataset.metric));
+};
+
+/* ==========================================================================
+   5. 历史曲线：折线 + 可疑点断开 + 均值线 + 悬停十字线 + 统计摘要
+   ========================================================================== */
+async function showCurve(metricId) {
+  const m = state.dashList.find(x => x.metricId === metricId);
+  state.currentMetric = {
+    metricId: metricId,
+    name: m ? m.name : ('测点 ' + metricId),
+    unit: m ? m.unit : '',
+    level: m ? m.level : 0
+  };
+  document.getElementById('curveBox').classList.remove('hide');
+  await reloadCurve();
+}
+
+async function reloadCurve() {
+  if (!state.currentMetric) return;
+  const minutes = Number(document.getElementById('curveRange').value);
+  const granularity = minutes > 240 ? '1m' : 'raw';
+  const cm = state.currentMetric;
+  document.getElementById('curveTitle').textContent =
+    cm.name + ' · 历史曲线（' + (cm.unit || '无单位') + '）' +
+    (cm.level ? ' · 当前 ' + cm.level + ' 级告警' : '');
+  try {
+    const data = await api('/api/metric/' + cm.metricId +
+      '/curve?minutes=' + minutes + '&granularity=' + granularity);
+    const points = data.points || [];
+    state.curveHover = -1;
+    drawCurve(document.getElementById('curveCanvas'), points, -1);
+    renderCurveStats(points, data.granularity);
+  } catch (e) {
+    toast('曲线加载失败：' + e.message, true);
+  }
+}
+
+function computeCurveStats(points) {
+  const vals = points.filter(p => p.value !== null && p.value !== undefined).map(p => Number(p.value));
+  if (!vals.length) return { n: 0, bad: points.filter(p => p.q === 1).length };
+  const sum = vals.reduce((a, b) => a + b, 0);
+  return {
+    n: points.length,
+    bad: points.filter(p => p.q === 1).length,
+    min: Math.min.apply(null, vals),
+    max: Math.max.apply(null, vals),
+    avg: sum / vals.length,
+    latest: vals[vals.length - 1],
+    first: points.length ? fmtTime(points[0].ts) : '-',
+    last: points.length ? fmtTime(points[points.length - 1].ts) : '-'
+  };
+}
+
+function renderCurveStats(points, granularity) {
+  const s = computeCurveStats(points);
+  const fix = v => (v === undefined ? '--' : Number(v).toFixed(2));
+  document.getElementById('curveStats').innerHTML = [
+    ['样本点数', s.n , '点（' + (granularity === '1m' ? '1 分钟降采样' : '原始采样') + '）'],
+    ['最新值', fix(s.latest), ''],
+    ['最高值', fix(s.max), ''],
+    ['最低值', fix(s.min), ''],
+    ['平均值', fix(s.avg), ''],
+    ['可疑点数', s.bad, 'q=1']
+  ].map(c => '<div class="cell"><div class="k">' + c[0] + '</div><div class="v">' +
+      esc(c[1]) + ' <small class="muted">' + esc(c[2]) + '</small></div></div>').join('') +
+    '<div class="cell"><div class="k">时间范围</div><div class="v sub" style="font-size:12px">' +
+      esc(s.first || '-') + '<br />' + esc(s.last || '-') + '</div></div>';
+}
+
+/** 简易折线图：坐标轴、网格、均值线、可疑点灰点、悬停十字线与读数 */
+function drawCurve(canvas, points, hoverIndex) {
+  const dpr = window.devicePixelRatio || 1;
+  const w = canvas.clientWidth, h = canvas.clientHeight;
+  if (!w || !h) return;
+  canvas.width = w * dpr; canvas.height = h * dpr;
+  const ctx = canvas.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+
+  if (!points || !points.length) {
+    ctx.fillStyle = '#8fa3c0';
+    ctx.font = '13px sans-serif';
+    ctx.fillText('暂无数据', 20, 30);
+    state.curve = null;
+    return;
+  }
+
+  const pad = { l: 54, r: 14, t: 16, b: 28 };
+  const values = points.map(p => p.value === null || p.value === undefined ? NaN : Number(p.value)).filter(v => !isNaN(v));
+  let min = Math.min.apply(null, values), max = Math.max.apply(null, values);
+  if (!isFinite(min) || !isFinite(max)) { min = 0; max = 1; }
+  // 只有一个值（或全部相等）时按比例撑开，避免出现 -1.22 这种与物理量无关的刻度
+  if (min === max) { const d = Math.abs(min) * 0.2 || 1; min -= d; max += d; }
+  let span = max - min;
+  min -= span * 0.12; max += span * 0.12;
+  if (values.length && values.every(v => v >= 0) && min < 0) min = 0;   // 浓度、温度等非负量不画负刻度
+  span = max - min;
+
+  const plotW = w - pad.l - pad.r, plotH = h - pad.t - pad.b;
+  const xs = points.map((p, i) => pad.l + plotW * (points.length === 1 ? 0.5 : i / (points.length - 1)));
+  const yOf = v => h - pad.b - plotH * ((v - min) / (max - min));
+
+  // 横向网格 + Y 轴刻度（按量程自动选小数位，避免 0.12 量程下刻度全是 0.1）
+  const digits = span >= 50 ? 0 : span >= 5 ? 1 : span >= 0.5 ? 2 : 3;
+  ctx.strokeStyle = '#1e2a41'; ctx.fillStyle = '#8fa3c0'; ctx.font = '11px Consolas, sans-serif';
+  for (let i = 0; i <= 4; i++) {
+    const v = min + (max - min) * i / 4;
+    const yy = yOf(v);
+    ctx.beginPath(); ctx.moveTo(pad.l, yy); ctx.lineTo(w - pad.r, yy); ctx.stroke();
+    ctx.fillText(v.toFixed(digits), 8, yy + 4);
+  }
+
+  // 均值参考线（虚线）
+  const mean = values.reduce((a, b) => a + b, 0) / (values.length || 1);
+  ctx.save();
+  ctx.setLineDash([5, 5]);
+  ctx.strokeStyle = '#ed7d31';
+  ctx.beginPath(); ctx.moveTo(pad.l, yOf(mean)); ctx.lineTo(w - pad.r, yOf(mean)); ctx.stroke();
+  ctx.restore();
+  ctx.fillStyle = '#ed7d31';
+  ctx.fillText('均值 ' + mean.toFixed(2), w - pad.r - 74, yOf(mean) - 5);
+
+  // 曲线主体：q=1 的点断开不连线
+  ctx.strokeStyle = '#58a6ff'; ctx.lineWidth = 1.6; ctx.beginPath();
+  let started = false;
+  points.forEach((p, i) => {
+    if (p.q === 1 || p.value === null || p.value === undefined) { started = false; return; }
+    const yy = yOf(Number(p.value));
+    if (!started) { ctx.moveTo(xs[i], yy); started = true; }
+    else ctx.lineTo(xs[i], yy);
+  });
+  ctx.stroke();
+
+  // 可疑数据灰点
+  ctx.fillStyle = '#6b7c95';
+  points.forEach((p, i) => {
+    if (p.q === 1 && p.value !== null && p.value !== undefined) {
+      ctx.beginPath(); ctx.arc(xs[i], yOf(Number(p.value)), 2.2, 0, Math.PI * 2); ctx.fill();
+    }
+  });
+
+  // 只有一两个点时折线画不出来，单独描出采样点，避免“有数据但图是空的”
+  if (points.length <= 240) {
+    ctx.fillStyle = '#58a6ff';
+    points.forEach((p, i) => {
+      if (p.q !== 1 && p.value !== null && p.value !== undefined) {
+        ctx.beginPath(); ctx.arc(xs[i], yOf(Number(p.value)), 2, 0, Math.PI * 2); ctx.fill();
+      }
+    });
+  }
+
+  // X 轴时间刻度（首、中、尾）
+  ctx.fillStyle = '#8fa3c0'; ctx.font = '11px Consolas, sans-serif';
+  const marks = points.length > 2 ? [0, Math.floor(points.length / 2), points.length - 1] : [0, points.length - 1];
+  marks.forEach(i => {
+    const label = fmtTime(points[i].ts).slice(5, 16);
+    let tx = xs[i];
+    if (i === 0) tx = pad.l;
+    if (i === points.length - 1) tx = w - pad.r - ctx.measureText(label).width;
+    ctx.fillText(label, tx, h - 8);
+  });
+
+  // 悬停：十字线 + 读数气泡
+  if (hoverIndex >= 0 && hoverIndex < points.length) {
+    const p = points[hoverIndex];
+    const hx = xs[hoverIndex];
+    ctx.save();
+    ctx.strokeStyle = '#3a4f74';
+    ctx.beginPath(); ctx.moveTo(hx, pad.t); ctx.lineTo(hx, h - pad.b); ctx.stroke();
+    const hv = p.value === null || p.value === undefined ? null : Number(p.value);
+    if (hv !== null) {
+      const hy = yOf(hv);
+      ctx.strokeStyle = '#58a6ff';
+      ctx.beginPath(); ctx.arc(hx, hy, 3.5, 0, Math.PI * 2); ctx.fillStyle = '#58a6ff'; ctx.fill();
+    }
+    const lines = [
+      fmtTime(p.ts),
+      '数值：' + numText(p.value) + ' ' + (state.currentMetric.unit || ''),
+      '质量位：' + (p.q === 1 ? '1（可疑）' : '0（正常）')
+    ];
+    ctx.font = '11px Consolas, sans-serif';
+    const bw = Math.max.apply(null, lines.map(t => ctx.measureText(t).width)) + 16;
+    const bh = lines.length * 15 + 10;
+    let bx = hx + 12;
+    if (bx + bw > w - 6) bx = hx - bw - 12;
+    let by = pad.t + 6;
+    ctx.fillStyle = 'rgba(14,23,40,.95)';
+    ctx.strokeStyle = '#3a4f74';
+    ctx.beginPath(); ctx.rect(bx, by, bw, bh); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = '#dbe6f5';
+    lines.forEach((t, i) => ctx.fillText(t, bx + 8, by + 16 + i * 15));
+    ctx.restore();
+  }
+
+  state.curve = { points: points, xs: xs, yOf: yOf };
+}
+
+/* 悬停交互：绑定一次即可 */
+(function bindCurveHover() {
+  const canvas = document.getElementById('curveCanvas');
+  canvas.addEventListener('mousemove', ev => {
+    if (!state.curve || !state.curve.points.length) return;
+    const rect = canvas.getBoundingClientRect();
+    const mx = ev.clientX - rect.left;
+    let idx = -1, best = 1e9;
+    state.curve.xs.forEach((x, i) => {
+      const d = Math.abs(x - mx);
+      if (d < best) { best = d; idx = i; }
+    });
+    if (idx !== state.curveHover) {
+      state.curveHover = idx;
+      drawCurve(canvas, state.curve.points, idx);
+    }
+  });
+  canvas.addEventListener('mouseleave', () => {
+    if (state.curveHover !== -1 && state.curve) {
+      state.curveHover = -1;
+      drawCurve(canvas, state.curve.points, -1);
+    }
+  });
+})();
+
+/* ==========================================================================
+   6. 告警中心：统计条 + 竖柱分布图 + 可排序分页列表
+   ========================================================================== */
+function onAlarmFilter() {
+  state.alarmLabId = document.getElementById('alarmLab').value;
+  state.alarmPageNo = 1;
+  loadAlarms();
+  loadAlarmSummary();
+}
+function resetAlarmFilter() {
+  document.getElementById('alarmLab').value = '';
+  document.getElementById('alarmLevel').value = '';
+  document.getElementById('alarmStatus').value = '';
+  onAlarmFilter();
+}
+function onPageSizeChange() {
+  state.alarmPageSize = Number(document.getElementById('alarmPageSize').value);
+  state.alarmPageNo = 1;
+  loadAlarms();
+}
+
+async function loadAlarmSummary() {
+  const labId = state.alarmLabId;
+  try {
+    const s = await api('/api/stat/alarm-summary' + (labId ? '?labId=' + labId : ''));
+    state.alarmSummary = s;
+    document.getElementById('alarmStats').innerHTML =
+      statCell('告警总数', s.total, '条') +
+      statCell('待确认', s.pending, '条') +
+      statCell('处置中', s.handling, '条') +
+      statCell('已关闭', s.closed, '条') +
+      '<div class="stat"><div class="k">平均处置时长</div><div class="v" style="font-size:18px">' +
+        esc(fmtDur(s.avgHandleSec)) + '</div></div>';
+    drawBars();
+  } catch (e) {
+    // 巡检员等角色可能没有 stat:read 权限，降级为提示，不影响列表
+    document.getElementById('alarmStats').innerHTML =
+      '<div class="stat"><div class="k">统计</div><div class="v muted" style="font-size:14px">当前角色无统计权限</div></div>';
+    state.alarmSummary = null;
+  }
+}
+
+/** 竖柱分布图：等级 3 根 + 状态 3 根 */
+function drawBars() {
+  const canvas = document.getElementById('barCanvas');
+  const s = state.alarmSummary;
+  if (!canvas || !s) return;
+  const byLevel = s.byLevel || {};
+  const items = [
+    { label: '一级', value: byLevel['一级'] || 0, color: '#c00000' },
+    { label: '二级', value: byLevel['二级'] || 0, color: '#ed7d31' },
+    { label: '三级', value: byLevel['三级'] || 0, color: '#2e75b6' },
+    { label: '待确认', value: s.pending, color: '#8a6d1f' },
+    { label: '处置中', value: s.handling, color: '#1f6feb' },
+    { label: '已关闭', value: s.closed, color: '#2f6b46' }
+  ];
+
+  const dpr = window.devicePixelRatio || 1;
+  const w = canvas.clientWidth, h = canvas.clientHeight;
+  if (!w || !h) return;
+  canvas.width = w * dpr; canvas.height = h * dpr;
+  const ctx = canvas.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+
+  const pad = { l: 42, r: 16, t: 20, b: 30 };
+  const max = Math.max(1, ...items.map(i => Number(i.value) || 0));
+  const plotH = h - pad.t - pad.b;
+
+  // 横向刻度
+  ctx.strokeStyle = '#1e2a41'; ctx.fillStyle = '#8fa3c0'; ctx.font = '11px Consolas, sans-serif';
+  for (let i = 0; i <= 3; i++) {
+    const v = max * i / 3;
+    const yy = h - pad.b - plotH * (v / max);
+    ctx.beginPath(); ctx.moveTo(pad.l, yy); ctx.lineTo(w - pad.r, yy); ctx.stroke();
+    ctx.fillText(String(Math.round(v)), 8, yy + 4);
+  }
+
+  const slot = (w - pad.l - pad.r) / items.length;
+  const bw = Math.min(54, slot * 0.46);
+  ctx.textAlign = 'center';
+  items.forEach((it, i) => {
+    const cx = pad.l + slot * (i + 0.5);
+    const v = Number(it.value) || 0;
+    const bh = plotH * (v / max);
+    const by = h - pad.b - bh;
+    ctx.fillStyle = it.color;
+    if (bh > 0) ctx.fillRect(cx - bw / 2, by, bw, bh);
+    else ctx.fillRect(cx - bw / 2, h - pad.b - 2, bw, 2);
+    // 数值在柱顶
+    ctx.fillStyle = '#e6edf7'; ctx.font = '12px Consolas, sans-serif';
+    ctx.fillText(String(v), cx, Math.min(by - 6, h - pad.b - 6));
+    // 标签在柱底
+    ctx.fillStyle = '#8fa3c0'; ctx.font = '12px sans-serif';
+    ctx.fillText(it.label, cx, h - 10);
+  });
+  ctx.textAlign = 'left';
+}
+
+function buildAlarmQuery() {
+  let url = '/api/alarm/page?pageNo=' + state.alarmPageNo + '&pageSize=' + state.alarmPageSize;
+  if (state.alarmLabId) url += '&labId=' + state.alarmLabId;
+  const level = document.getElementById('alarmLevel').value;
+  const status = document.getElementById('alarmStatus').value;
+  if (level) url += '&level=' + level;
+  if (status) url += '&status=' + status;
+  return url;
+}
+
+async function loadAlarms() {
+  try {
+    const page = await api(buildAlarmQuery());
+    state.alarmTotal = page.total;
+    state.alarmPageNo = page.pageNo;
+    const rows = sortRows((page.list || []).slice());
+    renderAlarms(rows);
+    renderAlarmPager(page);
+  } catch (e) {
+    document.getElementById('alarmMeta').textContent = '';
+    document.getElementById('alarmBody').innerHTML =
+      '<tr><td colspan="11" class="empty-cell">加载失败：' + esc(e.message) + '</td></tr>';
+  }
+}
+
+function sortRows(rows) {
+  const key = state.alarmSortKey, dir = state.alarmSortDir === 'asc' ? 1 : -1;
+  return rows.sort((a, b) => {
+    let x = a[key], y = b[key];
+    if (key === 'alarmTime') { x = String(x || ''); y = String(y || ''); }
+    else { x = Number(x || 0); y = Number(y || 0); }
+    if (x === y) return 0;
+    return x > y ? dir : -dir;
+  });
+}
+
+function sortBy(key) {
+  if (state.alarmSortKey === key) {
+    state.alarmSortDir = state.alarmSortDir === 'asc' ? 'desc' : 'asc';
+  } else {
+    state.alarmSortKey = key;
+    state.alarmSortDir = 'desc';
+  }
+  updateSortArrows();
+  loadAlarms();
+}
+
+/** 表头排序箭头：当前排序列显示 ↑ / ↓，其余清空 */
+function updateSortArrows() {
+  ['level', 'alarmTime', 'repeatCount'].forEach(k => {
+    const el = document.getElementById('arrow-' + k);
+    if (el) el.textContent = k === state.alarmSortKey ? (state.alarmSortDir === 'asc' ? '↑' : '↓') : '';
+  });
+}
+
+function renderAlarms(rows) {
+  document.getElementById('alarmMeta').textContent = '共 ' + state.alarmTotal + ' 条';
+  document.getElementById('alarmBody').innerHTML = rows.map(a => {
+    const ops = [];
+    ops.push('<button data-act="detail" data-id="' + a.id + '">详情</button>');
+    if (a.status === 0) ops.push('<button data-act="confirm" data-id="' + a.id + '">确认</button>');
+    if (a.status === 1) ops.push('<button data-act="close" data-id="' + a.id + '">处置完成</button>');
+    const handleLine = a.handleResultLabel
+      ? '<div class="sub">结论：' + esc(a.handleResultLabel) + '</div>'
+      : (a.status === 2 ? '' : '<div class="sub">尚未处置</div>');
+    const notifyLine = a.notifyResult
+      ? '<div class="sub" title="' + esc(a.notifyResult) + '">通知：' + esc(String(a.notifyResult).slice(0, 16)) + '</div>'
+      : '';
+    return '<tr>' +
+      '<td class="mono">' + esc(a.alarmNo) + '</td>' +
+      '<td>' + esc(a.labName || '-') + '</td>' +
+      '<td>' + esc(a.metricName || '网关离线') + '<div class="sub">' + esc(a.devCode || '') + '</div></td>' +
+      '<td>' + levelTag(a.level, a.levelLabel) + '</td>' +
+      '<td class="mono">' + esc(numText(a.triggerValue)) + ' / ' + esc(numText(a.thresholdValue)) +
+        ' <span class="sub">' + esc(a.unit || '') + '</span></td>' +
+      '<td class="mono">' + fmtTime(a.alarmTime) + '</td>' +
+      '<td class="mono">' + fmtTime(a.lastHitTime) + '</td>' +
+      '<td>' + esc(a.repeatCount || 0) + '</td>' +
+      '<td>' + statusTag(a.status, a.statusLabel) + handleLine + notifyLine + '</td>' +
+      '<td>' + esc(fmtDur(a.durationSec)) + '</td>' +
+      '<td>' + ops.join(' ') + '</td>' +
+      '</tr>';
+  }).join('') || '<tr><td colspan="11" class="empty-cell">没有符合条件的告警</td></tr>';
+}
+
+function renderAlarmPager(page) {
+  const pages = Math.max(1, Math.ceil(page.total / page.pageSize));
+  document.getElementById('alarmPageMeta').textContent =
+    '第 ' + page.pageNo + ' / ' + pages + ' 页 · 每页 ' + page.pageSize + ' 条';
+}
+
+function alarmPage(delta) {
+  const pages = Math.max(1, Math.ceil(state.alarmTotal / state.alarmPageSize));
+  const next = Math.min(pages, Math.max(1, state.alarmPageNo + delta));
+  if (next === state.alarmPageNo) return;
+  state.alarmPageNo = next;
+  loadAlarms();
+}
+
+function alarmGo(where) {
+  const pages = Math.max(1, Math.ceil(state.alarmTotal / state.alarmPageSize));
+  if (where === 'first') state.alarmPageNo = 1;
+  else if (where === 'last') state.alarmPageNo = pages;
+  else {
+    const v = Number(document.getElementById('alarmJump').value);
+    if (!v || v < 1) { toast('请输入有效页码', true); return; }
+    state.alarmPageNo = Math.min(pages, Math.floor(v));
+  }
+  loadAlarms();
+}
+
+/* 列表按钮事件委托 */
+document.getElementById('alarmBody').addEventListener('click', ev => {
+  const btn = ev.target.closest('button[data-act]');
+  if (!btn) return;
+  const id = Number(btn.dataset.id);
+  if (btn.dataset.act === 'detail') openAlarmDetail(id);
+  if (btn.dataset.act === 'confirm') confirmAlarm(id);
+  if (btn.dataset.act === 'close') closeAlarm(id);
+});
+
+async function confirmAlarm(id) {
+  try {
+    await api('/api/alarm/' + id + '/confirm', { method: 'POST' });
+    toast('已确认，状态转为处置中');
+    loadAlarms();
+    loadAlarmSummary();
+  } catch (e) { toast(e.message, true); }
+}
+
+async function closeAlarm(id) {
+  const desc = prompt('请填写处置说明（例如：已关闭加热板并开窗通风）', '现场已处置，环境恢复正常');
+  if (desc === null) return;
+  try {
+    await api('/api/alarm/close', {
+      method: 'POST',
+      body: { alarmId: id, handleResult: 1, handleDesc: desc }
+    });
+    toast('已关闭，处置耗时已记录');
+    loadAlarms();
+    loadAlarmSummary();
+  } catch (e) { toast(e.message, true); }
+}
+
+/** 阈值比对条：把“触发值 / 阈值”画成一根条，黄线是阈值，超出部分直接可见 */
+function alarmBar(a) {
+  const th = Number(a.thresholdValue), tv = Number(a.triggerValue);
+  if (!isFinite(th) || !isFinite(tv) || th <= 0) {
+    return '<span class="muted">该类告警不做阈值比对（如网关离线、通讯中断）</span>';
+  }
+  const max = Math.max(th, tv) * 1.15;
+  const tw = (th / max * 100).toFixed(2);
+  const vw = (tv / max * 100).toFixed(2);
+  const over = (tv - th) / th * 100;
+  const color = a.color || '#c00000';
+  return '<div class="cmp">' +
+    '<div class="cmp-track" title="触发值 ' + esc(numText(tv)) + '，阈值 ' + esc(numText(th)) + '">' +
+      '<div class="cmp-fill" style="width:' + vw + '%;background:' + esc(color) + '"></div>' +
+      '<div class="cmp-th" style="left:' + tw + '%"></div>' +
+    '</div>' +
+    '<div class="cmp-legend">触发 ' + esc(numText(tv)) + ' ' + esc(a.unit || '') +
+      ' ／ 阈值 ' + esc(numText(th)) + ' ' + esc(a.unit || '') +
+      ' ／ <span class="over-pct" style="color:' + (over > 0 ? '#ff8b7d' : '#8fb6e8') + '">' +
+      (over > 0 ? '超出 ' : '低于 ') + Math.abs(over).toFixed(1) + '%</span></div>' +
+    '</div>';
+}
+
+/** 告警详情：竖排字段表（一字段一行）+ 阈值比对 + 联动按钮，用于追责与答辩讲解 */
+async function openAlarmDetail(id) {
+  try {
+    const a = await api('/api/alarm/' + id);
+    state.modalAlarm = a;
+    document.getElementById('modalTitle').textContent = '告警详情 · ' + (a.alarmNo || id);
+    const rows = [
+      ['告警编号', a.alarmNo],
+      ['实验室', a.labName],
+      ['测点', a.metricName || '（网关级事件，无具体测点）'],
+      ['设备编号', a.devCode || '网关 ' + (a.labName || '')],
+      ['告警等级', a.levelLabel + '（颜色 ' + (a.color || '-') + '，BR-011 固定配色）'],
+      ['告警状态', a.statusLabel + (a.status === 2 ? '（历史归档）' : '（未关闭）')],
+      ['首次触发', fmtTime(a.alarmTime)],
+      ['最后命中', fmtTime(a.lastHitTime)],
+      ['重复次数', (a.repeatCount || 0) + ' 次（BR-005 去抖合并，窗口 300 s）'],
+      ['告警持续', a.durationSec === null || a.durationSec === undefined
+        ? '进行中（尚未关闭）' : fmtDur(a.durationSec) + '（确认→关闭）'],
+      ['通知结果', a.notifyResult || '未发送'],
+      ['处置结论', a.handleResultLabel || '尚未处置'],
+      ['告警 ID', a.id]
+    ];
+    document.getElementById('modalBody').innerHTML =
+      rows.map(r => '<tr><td>' + esc(r[0]) + '</td><td>' +
+        esc(r[1] === undefined || r[1] === null || r[1] === '' ? '-' : r[1]) + '</td></tr>').join('') +
+      '<tr><td>阈值比对</td><td>' + alarmBar(a) + '</td></tr>';
+    // 按钮区：详情里直接完成“确认 / 处置完成 / 去孪生定位”，不用退回列表找那一行
+    const acts = [];
+    acts.push('<button onclick="locateAlarmInTwin()">在数字孪生中定位</button>');
+    if (a.status === 0) acts.push('<button onclick="confirmAlarm(' + a.id + ');closeModal()">确认告警</button>');
+    if (a.status === 1) acts.push('<button onclick="closeAlarm(' + a.id + ');closeModal()">处置完成并关闭</button>');
+    acts.push('<div class="grow"></div><button onclick="closeModal()">关闭</button>');
+    document.getElementById('modalActions').innerHTML = acts.join('');
+    document.getElementById('modal').classList.remove('hide');
+  } catch (e) { toast('详情加载失败：' + e.message, true); }
+}
+
+/** 从告警详情跳到数字孪生：切到该实验室并选中同一测点（数据互通的关键一环） */
+async function locateAlarmInTwin() {
+  const a = state.modalAlarm;
+  if (!a) return;
+  closeModal();
+  if (!a.labId) { toast('网关级事件没有实验室下钻目标', true); return; }
+  navTo('twin');
+  state.twinLabId = a.labId;
+  const sel = document.getElementById('twinLab');
+  if (sel) sel.value = a.labId;
+  const lab = (state.labs || []).find(l => l.id === a.labId);
+  if (lab) state.twinLabName = lab.labName;
+  if (state.twinMode !== 'lab') setTwinMode('lab');
+  await loadTwin();
+  if (a.metricId) {
+    const idx = state.twinPoints.findIndex(p => p.metricId === a.metricId);
+    if (idx >= 0) { selectTwinPoint(idx); toast('已定位到 ' + (a.metricName || '该测点')); return; }
+  }
+  toast('已切到 ' + (a.labName || '该实验室') + '，该告警为网关级事件，无对应测点');
+}
+function closeModal() { document.getElementById('modal').classList.add('hide'); }
+
+async function exportReport() {
+  try {
+    const resp = await fetch('/api/report/alarm', {
+      headers: { 'Authorization': 'Bearer ' + state.token }
+    });
+    if (!resp.ok) {
+      const t = await resp.text();
+      throw new Error(t.slice(0, 200));
+    }
+    const blob = await resp.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = '实验室安全告警报表.xlsx';
+    a.click();
+    URL.revokeObjectURL(url);
+    toast('报表已导出');
+  } catch (e) { toast('导出失败：' + e.message, true); }
+}
+
+/* ==========================================================================
+   7. 数字孪生（自研 Canvas 3D 引擎 + WebSocket 增量 + 点位清单表）
+   ========================================================================== */
+async function loadTwin() {
+  const labId = Number(document.getElementById('twinLab').value || state.twinLabId);
+  if (!labId) return;
+  state.twinLabId = labId;
+  const lab = (state.labs || []).find(l => l.id === labId);
+  if (lab) state.twinLabName = lab.labName;
+  try {
+    const snap = await api('/api/twin/' + labId + '/render');
+    applyTwinSnapshot(snap);
+    connectTwinWs(labId);
+    // 预取全楼快照：切到"全楼总览"时不用再等 5 个请求
+    if (!(state.twinAll || []).length) loadAllTwinSnapshots(true);
+  } catch (e) {
+    document.getElementById('twinMeta').textContent = '加载失败：' + e.message;
+  }
+}
+
+function applyTwinSnapshot(snap) {
+  state.twinPoints = snap.points || [];
+  state.twinSelected = -1;
+  state.twinLabName = snap.labName || '';
+  state.twinBuilding = snap.building || '';
+  // 全楼视图缓存：同一实验室的快照换新后，总览里也要跟着变，避免两个视图数据打架
+  const idx = (state.twinAll || []).findIndex(s => s.labId === snap.labId);
+  if (idx >= 0) state.twinAll[idx] = snap;
+  document.getElementById('twinMeta').textContent =
+    snap.building + ' ' + snap.floorNo + ' 层 · ' + snap.labName +
+    ' · 未关闭告警 ' + snap.alarmCount + ' 条 · 设备 ' + countDevices(state.twinPoints) + ' 台 / 测点 ' + state.twinPoints.length + ' 个';
+  drawTwin();
+  renderTwinTable();
+  renderTwinModels();
+  startTwinLoop();
+  updateTwinAutoBtn();
+}
+
+/** 按设备编号去重计数：一台 SHT30 出两个测点，设备数不等于测点数 */
+function countDevices(points) {
+  const s = new Set();
+  (points || []).forEach(p => s.add(p.devCode || ('M' + p.metricId)));
+  return s.size;
+}
+
+/** 单间精模 / 全楼总览切换 */
+async function setTwinMode(mode) {
+  state.twinMode = mode;
+  document.getElementById('twinModeLab').classList.toggle('active', mode === 'lab');
+  document.getElementById('twinModeFloor').classList.toggle('active', mode === 'floor');
+  state.twinCam.t = 0;
+  state.twinCam.zoom = mode === 'floor' ? 1 : 1;
+  if (mode === 'floor') {
+    await loadAllTwinSnapshots();
+  }
+  drawTwin();
+  renderTwinModels();
+}
+
+/** 并发拉取全部实验室快照，供全楼总览渲染；quiet=true 时不改顶部说明（用于后台预取） */
+async function loadAllTwinSnapshots(quiet) {
+  const labs = state.labs.length ? state.labs : [];
+  const out = [];
+  for (const lab of labs) {
+    try {
+      out.push(await api('/api/twin/' + lab.id + '/render'));
+    } catch (e) {
+      out.push({ labId: lab.id, labName: lab.labName, points: [], alarmCount: 0 });
+    }
+  }
+  state.twinAll = out;
+  if (quiet) return;
+  const total = out.reduce((a, s) => a + (s.points ? s.points.length : 0), 0);
+  const dev = out.reduce((a, s) => a + countDevices(s.points), 0);
+  document.getElementById('twinMeta').textContent =
+    '全楼总览 · ' + out.length + ' 间实验室 · 设备 ' + dev + ' 台 / 测点 ' + total + ' 个 · 点击任意设备切入该实验室精模';
+  renderTwinModels();
+}
+
+/**
+ * 右侧「本室布点」清单。
+ *
+ * 为什么改成动态渲染：原来这里是写死的 9 行“设备建模”说明，不管切到哪间实验室都列着
+ * 粉尘采样盒、炉膛热电偶、排风风速——A303 电化学明明没有粉尘和炉温，列表却照样列出来，
+ * 答辩时一眼就能看出“清单和模型对不上”。现在按当前实验室 real 存在的设备生成，
+ * 一行一台（同型号温湿度两个测点只占一行），高度与后端 installZ() 同口径，
+ * 悬停显示该类型的布设依据（GB/T 50493、GBZ 2.1 等）。
+ * 全楼视图下改为“每间设备/点数”的分间汇总，避免 26 台设备撑爆右栏。
+ */
+function renderTwinModels() {
+  const box = document.getElementById('twinModelList');
+  if (!box) return;
+  if (state.twinMode === 'floor') {
+    const labs = state.twinAll || [];
+    box.innerHTML = labs.length
+      ? labs.map(s => '<div class="row"><span>' + esc(s.labName || ('LAB-' + s.labId)) + '</span><span>' +
+          countDevices(s.points) + ' 台 / ' + (s.points ? s.points.length : 0) + ' 点</span></div>').join('')
+      : '<div class="muted">加载中…</div>';
+    return;
+  }
+  const seen = new Set();
+  const rows = [];
+  (state.twinPoints || []).forEach(p => {
+    if (!p.devCode || seen.has(p.devCode)) return;
+    seen.add(p.devCode);
+    const meta = DEV_META[p.devType] || DEV_META.OTHER;
+    rows.push('<div class="row" title="' + esc(p.devCode + ' · ' + installBasis(p.devType)) + '">' +
+      '<span>' + esc(p.devCode + ' ' + meta.label) + '</span>' +
+      '<span>' + Number(installZ(p)).toFixed(2) + ' m</span></div>');
+  });
+  box.innerHTML = rows.length ? rows.join('') : '<div class="muted">本室暂无测点</div>';
+}
+
+function renderTwinTable() {
+  document.getElementById('twinTableMeta').textContent =
+    '共 ' + state.twinPoints.length + ' 个测点 / ' + countDevices(state.twinPoints) + ' 台设备 · 点击行与模型设备联动';
+  document.getElementById('twinBody').innerHTML = state.twinPoints.map((p, i) => {
+    const lvText = p.level ? ['', '一级', '二级', '三级'][p.level] : '正常';
+    const meta = DEV_META[p.devType] || DEV_META.OTHER;
+    return '<tr data-idx="' + i + '" style="cursor:pointer"' + (i === state.twinSelected ? ' class="sel"' : '') + '>' +
+      '<td>' + (i + 1) + '</td>' +
+      '<td>' + esc(p.name) + '</td>' +
+      '<td class="mono">' + esc(p.devCode) + '</td>' +
+      '<td>' + esc(meta.label) + '</td>' +
+      '<td class="mono">' + Number(installZ(p)).toFixed(2) + ' m</td>' +
+      '<td><strong>' + esc(numText(p.value)) + '</strong></td>' +
+      '<td>' + esc(p.unit || '-') + '</td>' +
+      '<td style="color:' + (p.level ? LEVEL_COLOR[p.level] : '#35c07f') + '">' +
+        esc(lvText) + (p.stale ? ' <span class="sub">(过期)</span>' : '') + '</td>' +
+      '<td>' + (p.quality === 1 ? '<span class="tag q1">可疑</span>' : '<span class="tag q0">正常</span>') + '</td>' +
+      '<td class="mono">' + fmtTime(p.ts) + '</td>' +
+      '<td class="mono">' + Number(p.x).toFixed(2) + ', ' + Number(p.y).toFixed(2) + '</td>' +
+      '</tr>';
+  }).join('') || '<tr><td colspan="11" class="empty-cell">该实验室暂无点位</td></tr>';
+}
+
+/* ==========================================================================
+   7. 数字孪生 3D 引擎（自研 Canvas 透视渲染，零第三方依赖）
+   —— 改造要点：
+      1) 每台传感器按类型画不同几何体（温湿度壁挂盒 / 感烟贴顶盘 / 气体低位探头 / 门磁门框块），
+         不再是一律"立柱 + 小球"；
+      2) 安装高度 z 由后端按设备类型给出（TwinPointVO.z），不再靠前端正则猜；
+      3) 同一台设备的多测点（如 SHT30 同时出温度和湿度）合并为一台模型、标签分行显示，
+         从根本上消除"同一位置两个模型重叠"；
+      4) 房间按实验室类型铺不同家具，支持"单间 / 全楼"两种视图，5 间实验室都有完整模型。
+   ========================================================================== */
+const ROOM = { w: 12, d: 9, h: 3.2 };
+const TWIN_FOV = 24 * Math.PI / 180;                 // 半视角 24°，等效垂直 FOV 48°
+const TWIN_LIGHT = norm3({ x: -0.45, y: -0.55, z: 0.75 });
+
+/**
+ * 设备类型元数据：尺寸单位米，颜色用于本体与高光。
+ * 尺寸在真实外形上做了约 1.7 倍放大——12 m × 9 m 的房间按透视看，真实的 10 cm 烟感
+ * 只有 3 个像素，"孪生大屏"需要的是可辨识的设备符号，而不是等比缩小的黑点。
+ */
+const DEV_META = {
+  TH:    { label: '温湿度',   body: '#2f6fb5', accent: '#a8d3ff', w: 0.62, d: 0.40, h: 0.46 },
+  SMOKE: { label: '感烟探测', body: '#6f7a89', accent: '#dbe6f5', r: 0.30, h: 0.16 },
+  GAS:   { label: '可燃气体', body: '#8a6326', accent: '#ffd287', r: 0.16, h: 0.44 },
+  DOOR:  { label: '门磁',     body: '#4d5f78', accent: '#9fc2ea', w: 0.20, d: 0.10, h: 0.30 },
+  /* 2026-12-25 按工艺补的五类专业测点。色彩语义：暖棕=可燃、青绿=有毒、
+     银灰=机械量（风速/炉温）、土黄=粉尘、暗蓝=漏水盘——一眼能分出"这台在防什么"。 */
+  TOXIC: { label: '有毒气体', body: '#1f6b5e', accent: '#8ff0d8', r: 0.16, h: 0.44 },
+  LEAK:  { label: '漏液检测', body: '#2f4f6e', accent: '#7fd4ff', r: 0.26, h: 0.06 },
+  DUST:  { label: '粉尘',     body: '#6b5b3e', accent: '#e8d6a8', w: 0.42, d: 0.26, h: 0.30 },
+  WIND:  { label: '排风风速', body: '#8f9aa8', accent: '#dfe8f2', r: 0.14, h: 0.30 },
+  OVEN:  { label: '炉膛温度', body: '#9aa6b4', accent: '#e2ebf5', r: 0.07, h: 0.50 },
+  OTHER: { label: '其它',     body: '#3b5578', accent: '#9fc2ea', r: 0.18, h: 0.55 }
+};
+
+/**
+ * 各实验室的家具布置（归一化中心坐标 + 归一化尺寸 + 高度米 + 名称）。
+ * 有了它，5 间实验室不再是同一个空盒子：合成实验室有通风柜，材料制备有高温炉和气瓶架。
+ */
+/**
+ * 家具布局——孪生场景里"房间里有什么"的唯一来源。
+ *
+ * 每项：[中心x, 中心y, 宽, 深, 高, 名称]，x/y/宽/深 为房间归一化比例（0—1），高为米。
+ * 房间实际尺寸 12 m × 9 m（`ROOM`），因此归一化 1.0 = 12 m(x) / 9 m(y)。
+ *
+ * ⚠ 改动本表必须同步 `db/data-h2.sql` 里 t_metric 的 31 个 coord_x/coord_y：
+ *   测点不能落在家具包围盒内，否则数字孪生里会看到"探头从柜子里穿出来"。
+ *   改完把页面切到对应实验室，控制台执行 `auditTwinLayout()` 跑一次布设自检（见下方函数）。
+ */
+const LAB_LAYOUT = {
+  1: [[0.20, 0.79, 0.28, 0.13, 0.85, '合成台'], [0.62, 0.80, 0.24, 0.13, 2.30, '通风柜'], [0.86, 0.30, 0.11, 0.28, 1.90, '试剂柜']],
+  2: [[0.30, 0.76, 0.34, 0.11, 0.85, '分析台'], [0.74, 0.34, 0.15, 0.20, 2.30, '排风罩'], [0.16, 0.34, 0.10, 0.16, 1.70, '标准品柜']],
+  3: [[0.28, 0.73, 0.30, 0.12, 0.85, '电解台'], [0.70, 0.36, 0.14, 0.24, 1.55, '电解槽'], [0.88, 0.68, 0.09, 0.16, 1.85, '酸柜']],
+  4: [[0.24, 0.76, 0.24, 0.13, 0.95, '高温炉'], [0.60, 0.74, 0.26, 0.12, 0.85, '制样台'], [0.87, 0.30, 0.10, 0.18, 2.20, '气瓶架']],
+  5: [[0.30, 0.77, 0.36, 0.11, 0.90, '仪器台'], [0.78, 0.33, 0.13, 0.22, 1.95, '溶剂柜'], [0.14, 0.62, 0.09, 0.14, 1.75, '备件柜']]
+};
+
+/** 设备符号的外接半径（米）：用于布设自检，数值取 DEV_META 包围盒对角线的一半 */
+const DEV_RADIUS = {
+  TH: 0.40, SMOKE: 0.30, GAS: 0.16, DOOR: 0.15,
+  TOXIC: 0.16, LEAK: 0.26, DUST: 0.30, WIND: 0.18, OVEN: 0.18,
+  OTHER: 0.20
+};
+
+/**
+ * 测点布设自检（开发期工具，不参与渲染）。
+ *
+ * <p>把 data-h2.sql 头部注释里写的布设规则做成可执行版本，改家具或改坐标后跑一次即可回归：</p>
+ *
+ * <pre>
+ * 单间：切到目标实验室 → auditTwinLayout()
+ * 全楼：切到"全楼总览"  → auditTwinLayout()   // 一次扫完 5 间
+ * </pre>
+ *
+ * <p>三条判据：</p>
+ * <ol>
+ *   <li>测点中心与家具包围盒的水平净距 ≥ 设备外接半径 + 0.25 m（装柜子旁边，不装柜子里）；</li>
+ *   <li>任意两台设备的世界距离 ≥ 两者半径之和 + 0.35 m（符号化放大 1.7 倍后仍不互相压盖）；</li>
+ *   <li>门磁距后墙面 ≥ 0.06 m（门磁半厚 0.05 m，不穿墙）。</li>
+ * </ol>
+ *
+ * @return {Array<Object>} 违规列表，空数组表示合规
+ */
+function auditTwinLayout() {
+  const floorMode = state.twinMode === 'floor' && (state.twinAll || []).length > 0;
+  const rooms = floorMode
+    ? (state.twinAll || []).map(s => ({ labId: s.labId, points: s.points || [] }))
+    : [{ labId: state.twinLabId, points: state.twinPoints || [] }];
+
+  const out = [];
+  rooms.forEach(function (r) {
+    const furn = (LAB_LAYOUT[r.labId] || []).map(function (f) {
+      return {
+        name: f[5],
+        cx: (f[0] - 0.5) * ROOM.w, cy: (f[1] - 0.5) * ROOM.d,
+        hw: f[2] * ROOM.w / 2, hd: f[3] * ROOM.d / 2
+      };
+    });
+
+    // 同一台设备的不同测点（温湿度同坐标）只留一个代表，否则会自己和自己报"过近"
+    const uniq = new Map();
+    r.points.forEach(function (p) {
+      const k = p.devCode && p.devCode !== '-' ? p.devCode : ('M' + p.metricId);
+      if (!uniq.has(k)) uniq.set(k, p);
+    });
+    const list = [...uniq.values()].map(function (p) {
+      return {
+        code: p.devCode, type: p.devType,
+        x: (p.x - 0.5) * ROOM.w, y: (p.y - 0.5) * ROOM.d,
+        rad: DEV_RADIUS[p.devType] || DEV_RADIUS.OTHER
+      };
+    });
+
+    list.forEach(function (d) {
+      const wallGap = ROOM.d / 2 - d.y;               // 到后墙（y 正向）的净距
+      if (wallGap < 0.06) {
+        out.push({ lab: r.labId, 问题: '贴墙过近', 对象: d.code, 明细: '距后墙 ' + wallGap.toFixed(3) + ' m' });
+      }
+      furn.forEach(function (f) {
+        const dx = Math.max(0, Math.max(f.cx - f.hw - d.x, d.x - (f.cx + f.hw)));
+        const dy = Math.max(0, Math.max(f.cy - f.hd - d.y, d.y - (f.cy + f.hd)));
+        const gap = Math.hypot(dx, dy);
+        const need = d.rad + 0.25;
+        if (gap < need) {
+          out.push({ lab: r.labId, 问题: '与家具过近', 对象: d.code,
+                     明细: f.name + ' 净距 ' + gap.toFixed(2) + ' m < ' + need.toFixed(2) + ' m' });
+        }
+      });
+    });
+
+    for (let i = 0; i < list.length; i++) {
+      for (let j = i + 1; j < list.length; j++) {
+        const a = list[i], b = list[j];
+        const dd = Math.hypot(a.x - b.x, a.y - b.y);
+        const need = a.rad + b.rad + 0.35;
+        if (dd < need) {
+          out.push({ lab: r.labId, 问题: '设备过近', 对象: a.code + ' / ' + b.code,
+                     明细: dd.toFixed(2) + ' m < ' + need.toFixed(2) + ' m' });
+        }
+      }
+    }
+  });
+
+  if (typeof console !== 'undefined' && console.table) {
+    console.table(out.length ? out : [{ 结果: '全部通过，违规 0 项' }]);
+  }
+  return out;
+}
+
+function sub3(a, b) { return { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z }; }
+
+function cross3(a, b) {
+  return { x: a.y * b.z - a.z * b.y, y: a.z * b.x - a.x * b.z, z: a.x * b.y - a.y * b.x };
+}
+function dot3(a, b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+function norm3(v) { const l = Math.hypot(v.x, v.y, v.z) || 1; return { x: v.x / l, y: v.y / l, z: v.z / l }; }
+
+/** 当前房间：单间模式就是当前实验室本身 */
+function labRoom(labId, name) {
+  return { labId: labId, name: name || '', w: ROOM.w, d: ROOM.d, h: ROOM.h, ox: 0, oy: 0 };
+}
+
+/** 全楼视图：5 间实验室排成 3 列 2 行，每间缩小到 7.2×5.4 米，留 0.9 米过道 */
+function floorRooms() {
+  const w = 7.2, d = 5.4, gapX = 0.9, gapD = 0.9;
+  return (state.twinAll || []).map(function (snap, i) {
+    const col = i % 3, row = Math.floor(i / 3);
+    return {
+      labId: snap.labId, name: snap.labName || ('实验室 ' + snap.labId),
+      w: w, d: d, h: ROOM.h, ox: (col - 1) * (w + gapX), oy: (row - 0.5) * (d + gapD),
+      alarmCount: snap.alarmCount || 0
+    };
+  });
+}
+
+/** 本次要画的房间列表 */
+function twinRooms() {
+  if (state.twinMode === 'floor' && (state.twinAll || []).length) return floorRooms();
+  return [labRoom(state.twinLabId, state.twinLabName)];
+}
+
+/** 归一化平面坐标 → 世界坐标（房间中心为原点，Z 轴向上，单位米） */
+function world3(x, y, z, room) {
+  const r = room || state.twinRoom || ROOM;
+  return { x: (x - 0.5) * r.w + (r.ox || 0), y: (y - 0.5) * r.d + (r.oy || 0), z: z };
+}
+
+/**
+ * 安装标高：后端已按设备类型给出 z（TwinPointVO.z），这里只做兜底，
+ * 保证老接口或缺失字段时仍能画出合理高度。
+ */
+function installZ(p) {
+  if (p && p.z !== undefined && p.z !== null) return Number(p.z);
+  const t = p && p.devType;
+  if (t === 'SMOKE') return 2.90;
+  if (t === 'GAS') return 0.42;
+  if (t === 'TOXIC') return 0.42;   // 有毒气体按 GB/T 50493 低位（比空气重）
+  if (t === 'LEAK') return 0.08;    // 漏水绳铺在地坪
+  if (t === 'DUST') return 1.50;    // 呼吸带
+  if (t === 'WIND') return 2.60;    // 排风支管
+  if (t === 'OVEN') return 1.10;    // 炉顶插孔（炉体 0.95 m 高）
+  if (t === 'TH') return 2.30;
+  if (t === 'DOOR') return 1.15;
+  const n = ((p && p.name) || '') + ' ' + ((p && p.unit) || '');
+  if (/烟/.test(n)) return 2.90;
+  if (/温度|湿度|℃|RH/.test(n)) return 2.30;
+  if (/气体|燃气|LEL/.test(n)) return 0.42;
+  if (/门/.test(n)) return 1.15;
+  return 1.30;
+}
+
+/** 轨道相机：绕场景中心的球坐标；距离按画布尺寸与场景包围球自适应，zoom 只做倍数缩放 */
+function twinCam(w, h) {
+  const c = state.twinCam;
+  const floorMode = state.twinMode === 'floor' && (state.twinAll || []).length > 0;
+  const gw = floorMode ? 25.5 : ROOM.w;
+  const gd = floorMode ? 13.5 : ROOM.d;
+  const gh = floorMode ? ROOM.h * 1.6 : ROOM.h;
+  const target = { x: 0, y: 0, z: gh * 0.42 };
+  const f = (h / 2) / Math.tan(TWIN_FOV);
+  const R = 0.5 * Math.hypot(gw, gd, gh * 1.3);
+  const safe = Math.min(w, h * 1.6);
+  const fit = f * R / (safe * 0.6);
+  // 俯仰补偿：俯视透视放大、低角垂直投影变高，两侧都要把相机拉远，避免场景出框
+  const dphi = c.phi - 0.46;
+  const dist = Math.max(6, Math.min(120,
+    fit * c.zoom * (1 + (dphi > 0 ? 0.5 : 0.85) * Math.abs(dphi))));
+  const eye = {
+    x: target.x + dist * Math.cos(c.phi) * Math.sin(c.theta),
+    y: target.y + dist * Math.cos(c.phi) * Math.cos(c.theta),
+    z: target.z + dist * Math.sin(c.phi)
+  };
+  const forward = norm3(sub3(target, eye));
+  const right = norm3(cross3(forward, { x: 0, y: 0, z: 1 }));
+  const up = cross3(right, forward);
+  return { eye: eye, forward: forward, right: right, up: up, f: f, w: w, h: h, dist: dist };
+}
+
+/** 世界坐标 → 屏幕坐标（透视投影），相机后方返回 null */
+function proj(p, cam) {
+  const d = sub3(p, cam.eye);
+  const vz = dot3(d, cam.forward);
+  if (vz < 0.12) return null;
+  return {
+    x: cam.w / 2 + cam.f * dot3(d, cam.right) / vz,
+    y: cam.h * 0.55 - cam.f * dot3(d, cam.up) / vz,   // 中心略下移，让贴顶设备上方留白、
+    z: vz,                                            // 地面不被画布底边裁掉
+    s: cam.f / vz            // 该深度下"1 米"对应的像素数，用于把尺寸做成近大远小
+  };
+}
+
+/** 颜色明暗：hex 颜色乘光照系数 */
+function shade(hex, k) {
+  const m = /^#?([0-9a-f]{6})$/i.exec(String(hex || '#35c07f'));
+  const n = parseInt(m ? m[1] : '35c07f', 16);
+  const r = Math.min(255, Math.round(((n >> 16) & 255) * k));
+  const g = Math.min(255, Math.round(((n >> 8) & 255) * k));
+  const b = Math.min(255, Math.round((n & 255) * k));
+  return 'rgb(' + r + ',' + g + ',' + b + ')';
+}
+
+/** 圆角矩形（避免依赖 ctx.roundRect 的浏览器差异） */
+function roundRect(ctx, x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.lineTo(x + w - r, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+  ctx.lineTo(x + w, y + h - r);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  ctx.lineTo(x + r, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+  ctx.lineTo(x, y + r);
+  ctx.quadraticCurveTo(x, y, x + r, y);
+  ctx.closePath();
+}
+
+/** 场景复位与视角预设 */
+function twinView(kind) {
+  const c = state.twinCam;
+  if (kind === 'top') { c.theta = 0.78; c.phi = 1.16; c.zoom = 0.88; c.auto = false; }
+  else if (kind === 'front') { c.theta = 0.78; c.phi = 0.3; c.zoom = 1.22; c.auto = false; }
+  else { c.theta = 0.78; c.phi = 0.46; c.zoom = 1; c.auto = true; }
+  updateTwinAutoBtn();
+  drawTwin();
+}
+function resetTwinView() { state.twinCam.t = 0; twinView('iso'); }
+function toggleTwinAuto() {
+  state.twinCam.auto = !state.twinCam.auto;
+  updateTwinAutoBtn();
+  drawTwin();
+}
+function updateTwinAutoBtn() {
+  const b = document.getElementById('twinAutoBtn');
+  if (b) b.textContent = state.twinCam.auto ? '暂停自转' : '开始自转';
+}
+
+/** 主绘制：背景 → 各房间（远→近）→ 比例尺 */
+function drawTwin() {
+  const canvas = document.getElementById('twinCanvas');
+  if (!canvas) return;
+  const dpr = window.devicePixelRatio || 1;
+  const w = canvas.clientWidth, h = canvas.clientHeight;
+  if (!w || !h) return;
+  canvas.width = w * dpr; canvas.height = h * dpr;
+  const ctx = canvas.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+  // 背景：自上而下由深到浅，做出机房环境光
+  const bg = ctx.createLinearGradient(0, 0, 0, h);
+  bg.addColorStop(0, '#0a1322');
+  bg.addColorStop(1, '#0e1b2e');
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, w, h);
+
+  const cam = twinCam(w, h);
+  const rooms = twinRooms();
+  // 远的先画、近的后画：让前面的房间压住后面的墙面，层次才正确
+  rooms.slice().sort((a, b) => {
+    const da = Math.hypot((a.ox || 0) - cam.eye.x, (a.oy || 0) - cam.eye.y);
+    const db = Math.hypot((b.ox || 0) - cam.eye.x, (b.oy || 0) - cam.eye.y);
+    return db - da;
+  }).forEach(function (r) { drawRoom(ctx, cam, r); });
+
+  // 房间名统一在全部房间之后绘制：否则前排房间的地板/矮墙会把后排房间的铭牌压掉一半
+  if (state.twinMode === 'floor') rooms.forEach(function (r) { twinRoomLabel(ctx, cam, r); });
+
+  twinCaption(ctx, cam, w);
+
+  if (state.twinMode === 'lab' && !state.twinPoints.length) {
+    ctx.fillStyle = 'rgba(150,182,222,0.72)';
+    ctx.font = '13px "Microsoft YaHei", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('该实验室暂未布设测点', w / 2, h / 2);
+    ctx.textAlign = 'left';
+  }
+}
+
+/**
+ * 单个房间的绘制入口。
+ *
+ * <p>顺序不再写死成「地板→墙→家具→门→设备」，而是：地板和远端墙先当背景板铺好，
+ * 剩下的家具、门洞、设备全部塞进同一个队列，按<b>相机空间深度</b>从远到近统一绘制。
+ * 这是解决穿模的第二处关键：原来家具永远排在设备之前，相机转到家具背后时，
+ * 远处的设备会压在家具上，看起来就是"设备穿进柜子里"。</p>
+ *
+ * <p>顺序上先画家具、门、设备，全部落笔后再画文字标签，最后画房间名——
+ * 文字绝不参与深度竞争，避免出现"标签被柜子挡住一半"的怪像。</p>
+ */
+function drawRoom(ctx, cam, room) {
+  state.twinRoom = room;                                 // world3 的默认房间，逐房间切换
+  twinFloor(ctx, cam, room);
+  twinWalls(ctx, cam, room);
+
+  const queue = [];
+  const fLabels = [];                                     // 家具名，最后统一画
+  collectFurniture(ctx, queue, cam, room, fLabels);
+  collectDoorway(ctx, queue, cam, room);
+  const devLabels = [];
+  collectDevices(ctx, queue, cam, room, devLabels);
+
+  queue.sort((a, b) => b.depth - a.depth);                // 远者先画，近者后覆盖
+  for (let i = 0; i < queue.length; i++) queue[i].draw();
+
+  paintFurnitureLabels(ctx, cam, fLabels);
+  drawDeviceLabels(ctx, devLabels);
+  // 房间名不在这里画：全楼视图下 5 间房按远近依次绘制，前排房间的地板会把后排的铭牌压掉，
+  // 所以统一挪到 drawTwin 全部房间画完之后再落笔。
+}
+
+/** 相机空间深度：点投影到相机前向轴上的距离，越大越远 */
+function depthAt(cam, x, y, z) {
+  return dot3(sub3({ x: x, y: y, z: z }, cam.eye), cam.forward);
+}
+
+/** 比例尺：固定贴在画布右上，按地面前沿深度换算 1 m 的像素长度 */
+function twinCaption(ctx, cam, w) {
+  const u = proj({ x: 0, y: ROOM.d / 2, z: 0 }, cam);
+  const len = u ? Math.max(16, Math.min(140, u.s)) : 40;
+  const x0 = w - 30 - len;
+  ctx.strokeStyle = 'rgba(150,182,222,0.6)';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(x0, 26); ctx.lineTo(x0 + len, 26);
+  ctx.moveTo(x0, 21); ctx.lineTo(x0, 31);
+  ctx.moveTo(x0 + len, 21); ctx.lineTo(x0 + len, 31);
+  ctx.stroke();
+  ctx.fillStyle = 'rgba(150,182,222,0.75)';
+  ctx.font = '10px Consolas, sans-serif';
+  ctx.fillText('1 m', x0 + len / 2 - 8, 16);
+}
+
+/** 画一条 3D 线（任一端点被相机裁掉则跳过） */
+function twinLine(ctx, cam, p1, p2, color, width) {
+  const a = proj(p1, cam), b = proj(p2, cam);
+  if (!a || !b) return;
+  ctx.strokeStyle = color; ctx.lineWidth = width || 1;
+  ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+}
+
+/** 画一个 3D 四边形（fill / stroke 可省略） */
+function twinQuad(ctx, cam, pts, fill, stroke) {
+  const ps = pts.map(p => proj(p, cam));
+  if (ps.some(p => !p)) return;
+  ctx.beginPath();
+  ps.forEach((p, i) => i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y));
+  ctx.closePath();
+  if (fill) { ctx.fillStyle = fill; ctx.fill(); }
+  if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = 1.5; ctx.stroke(); }
+}
+
+/** 地面：基座侧板 + 地板面 + 1 m 地砖网格 */
+function twinFloor(ctx, cam, room) {
+  const t = 0.18;
+  twinQuad(ctx, cam, [world3(0, 1, 0, room), world3(1, 1, 0, room), world3(1, 1, -t, room), world3(0, 1, -t, room)], '#101d2e');
+  twinQuad(ctx, cam, [world3(1, 0, 0, room), world3(1, 1, 0, room), world3(1, 1, -t, room), world3(1, 0, -t, room)], '#16263c');
+
+  const corners = [world3(0, 0, 0, room), world3(1, 0, 0, room), world3(1, 1, 0, room), world3(0, 1, 0, room)];
+  twinQuad(ctx, cam, corners, 'rgba(23,38,60,0.92)', '#33507a');
+
+  // 地砖按实际米数铺：每间实验室都保持 1 m 一格，尺度感一致
+  const nx = Math.max(3, Math.round(room.w));
+  const ny = Math.max(3, Math.round(room.d));
+  for (let i = 1; i < nx; i++) {
+    const t2 = i / nx;
+    twinLine(ctx, cam, world3(t2, 0, 0, room), world3(t2, 1, 0, room), '#1e2f4c');
+  }
+  for (let j = 1; j < ny; j++) {
+    const t2 = j / ny;
+    twinLine(ctx, cam, world3(0, t2, 0, room), world3(1, t2, 0, room), '#1e2f4c');
+  }
+}
+
+/**
+ * 房间可视墙高。
+ * 单间精模给到真实层高（3.2 m）——这样才能把 2.3 m 的温湿度盒、2.9 m 的感烟盘装进"房间"里，
+ * 而不是让设备戳在 1 m 高的矮墙外面；全楼总览反而要压到 1.15 m 的"沙盘矮墙"，
+ * 否则 5 间房的立面墙会互相遮挡，前排把后排整个盖住。
+ */
+function roomWallH(room) {
+  return state.twinMode === 'floor' ? Math.min(1.15, room.h) : room.h;
+}
+
+/**
+ * 远端两面墙（背景板）。
+ *
+ * <p>两处关键修正，都是为了解决「旋转视角时穿模」：</p>
+ * <ol>
+ *   <li><b>按相机方位剔除近墙</b>：只画背对相机的那两面。相机在 +x 一侧时 x=0 是远端墙，
+ *       转到 -x 一侧时 x=0 就成了近墙——原来无条件画 x=0/y=0，近墙被画在所有设备之前，
+ *       看起来就是「设备从墙里穿出来」。</li>
+ *   <li><b>墙高按视图取 roomWallH</b>：原来 z 传的是常数 1，墙体其实只有 1 m 高，
+ *       而网格线画到 3.2 m、设备装到 2.9 m，于是「设备长在墙头顶上」。world3 的 z 是米、不做归一化，
+ *       这里必须显式给墙高。</li>
+ * </ol>
+ */
+function twinWalls(ctx, cam, room) {
+  const ox = room.ox || 0, oy = room.oy || 0;
+  const wx = (cam.eye.x - ox) > 0 ? 0 : 1;   // 要画的纵向墙所在 x
+  const wy = (cam.eye.y - oy) > 0 ? 0 : 1;   // 要画的横向墙所在 y
+  const H = roomWallH(room);
+
+  // 横向墙 y = wy（长边沿 x）
+  twinQuad(ctx, cam, [world3(0, wy, 0, room), world3(1, wy, 0, room),
+                      world3(1, wy, H, room), world3(0, wy, H, room)],
+    'rgba(40,62,96,0.92)', '#3f5c88');
+  // 纵向墙 x = wx（长边沿 y）
+  twinQuad(ctx, cam, [world3(wx, 0, 0, room), world3(wx, 1, 0, room),
+                      world3(wx, 1, H, room), world3(wx, 0, H, room)],
+    'rgba(32,50,78,0.94)', '#38527b');
+
+  const nx = Math.max(3, Math.round(room.w));
+  const ny = Math.max(3, Math.round(room.d));
+  for (let i = 1; i < nx; i++) {                       // 横向墙竖缝
+    const t = i / nx;
+    twinLine(ctx, cam, world3(t, wy, 0, room), world3(t, wy, H, room), '#33496f');
+  }
+  for (let k = 1; k < 4; k++) {                        // 横向墙层间线
+    const z = H * k / 4;
+    twinLine(ctx, cam, world3(0, wy, z, room), world3(1, wy, z, room), '#33496f');
+  }
+  for (let j = 1; j < ny; j++) {                       // 纵向墙竖缝
+    const t = j / ny;
+    twinLine(ctx, cam, world3(wx, t, 0, room), world3(wx, t, H, room), '#2f4468');
+  }
+  for (let k = 1; k < 4; k++) {
+    const z = H * k / 4;
+    twinLine(ctx, cam, world3(wx, 0, z, room), world3(wx, 1, z, room), '#2f4468');
+  }
+
+  // 墙顶亮边 + 两处墙角立柱高光：强化“立体盒子”的轮廓
+  twinLine(ctx, cam, world3(0, wy, H, room), world3(1, wy, H, room), 'rgba(102,156,231,0.8)', 2);
+  twinLine(ctx, cam, world3(wx, 0, H, room), world3(wx, 1, H, room), 'rgba(102,156,231,0.62)', 2);
+  twinLine(ctx, cam, world3(wx, wy, 0, room), world3(wx, wy, H, room), 'rgba(102,156,231,0.7)', 2);
+  twinLine(ctx, cam, world3(wx, 1 - wy, 0, room), world3(wx, 1 - wy, H, room), 'rgba(102,156,231,0.4)', 1.5);
+}
+
+/**
+ * 家具：按实验室类型铺台面、通风柜、气瓶架等，让 5 间实验室各有面貌。
+ * 每件家具作为一个独立绘制任务入队，深度取包围盒中心，交给 drawRoom 统一排序。
+ */
+function collectFurniture(ctx, queue, cam, room, fLabels) {
+  const list = LAB_LAYOUT[room.labId] || [];
+  list.forEach(function (f) {
+    const c = world3(f[0], f[1], 0, room);
+    const sx = Math.max(0.3, f[2] * room.w);
+    const sy = Math.max(0.3, f[3] * room.d);
+    const body = f[4] >= 2.0 ? '#3a5273' : '#2d4361';
+    const topZ = f[4];
+
+    queue.push({
+      depth: depthAt(cam, c.x, c.y, topZ / 2),
+      draw: function () {
+        twinBox(ctx, cam, c.x, c.y, sx, sy, 0, topZ, false, body);
+        // 台面高光边：一眼能看出这是设备而不是墙体
+        if (topZ <= 1.0) {
+          twinQuad(ctx, cam, [
+            { x: c.x - sx / 2, y: c.y - sy / 2, z: topZ }, { x: c.x + sx / 2, y: c.y - sy / 2, z: topZ },
+            { x: c.x + sx / 2, y: c.y + sy / 2, z: topZ }, { x: c.x - sx / 2, y: c.y + sy / 2, z: topZ }
+          ], 'rgba(96,140,196,0.55)', 'rgba(140,180,235,0.6)');
+        }
+      }
+    });
+
+    // 名称只在单间视图标注，全楼视图靠房间名识别，否则字会糊成一片
+    if (state.twinMode === 'lab') fLabels.push({ name: f[5], x: c.x, y: c.y, z: topZ + 0.02 });
+  });
+}
+
+/** 家具名统一落笔（在几何体之后、设备标签之前，避免被柜体盖住） */
+function paintFurnitureLabels(ctx, cam, list) {
+  if (!list.length) return;
+  ctx.font = '10px "Microsoft YaHei", sans-serif';
+  ctx.fillStyle = 'rgba(160,190,225,0.85)';
+  ctx.textAlign = 'center';
+  list.forEach(function (lb) {
+    const tp = proj({ x: lb.x, y: lb.y, z: lb.z }, cam);
+    if (tp) ctx.fillText(lb.name, tp.x, tp.y - 4);
+  });
+  ctx.textAlign = 'left';
+}
+
+/**
+ * 门洞：两根门柱 + 门头横梁 + 地面门槛亮带。
+ *
+ * <p>改造原因：原来的门扇是块 0.95 m 宽的板，靠"门磁 y 坐标偏小就贴后墙"反推朝向，
+ * 逻辑别扭；而且门板本身会和贴墙的家具、溶剂柜抢空间，旋转视角时又容易被近墙压住、
+ * 或者干脆随剔除的墙面一起消失。改成门洞后，门柱是竖直细杆，任何角度都在，
+ * 门磁本体就吸附在左门柱上，语义也更准确（门磁就是装在门框上的）。</p>
+ */
+function collectDoorway(ctx, queue, cam, room) {
+  const door = pointListFor(room).map(it => it.p).find(p => p.devType === 'DOOR');
+  if (!door) return;
+  const c = world3(door.x, door.y, 0, room);
+  const LEAF = 1.0, POST = 0.085, HEAD = 0.10;
+  const H = Math.min(2.06, roomWallH(room));   // 全楼沙盘视图下门洞跟着矮墙一起降，不然会戳出一截
+  const x0 = c.x;                       // 左柱＝门磁所在位置
+  const x1 = c.x + LEAF;                // 右柱
+  const postHex = '#46618a';
+
+  queue.push({
+    depth: depthAt(cam, (x0 + x1) / 2, c.y, H / 2),
+    draw: function () {
+      // 地面门槛亮带：从视觉上标出入口，比四面封闭的门板更省空间
+      twinQuad(ctx, cam, [
+        { x: x0, y: c.y - 0.11, z: 0.012 }, { x: x1, y: c.y - 0.11, z: 0.012 },
+        { x: x1, y: c.y + 0.11, z: 0.012 }, { x: x0, y: c.y + 0.11, z: 0.012 }
+      ], 'rgba(120,175,240,0.22)', 'rgba(150,200,255,0.7)');
+      // 左右门柱
+      twinBox(ctx, cam, x0, c.y, POST, POST, 0, H, false, postHex);
+      twinBox(ctx, cam, x1, c.y, POST, POST, 0, H, false, postHex);
+      // 门头横梁
+      twinBox(ctx, cam, (x0 + x1) / 2, c.y, LEAF + POST, POST, H, H + HEAD, false, '#3d5573');
+    }
+  });
+}
+
+/** 一根设备立柱（立方体，4 个侧面 + 顶面，带背面剔除与单向光照） */
+function twinBox(ctx, cam, cx, cy, sx, sy, z0, z1, dim, bodyHex) {
+  const hx = sx / 2, hy = sy / 2;
+  const plan = [
+    { x: cx - hx, y: cy - hy, n: { x: 0, y: -1, z: 0 } },
+    { x: cx + hx, y: cy - hy, n: { x: 1, y: 0, z: 0 } },
+    { x: cx + hx, y: cy + hy, n: { x: 0, y: 1, z: 0 } },
+    { x: cx - hx, y: cy + hy, n: { x: -1, y: 0, z: 0 } }
+  ];
+  const bodyColor = bodyHex || (dim ? '#2c3a4a' : '#34517a');
+
+  for (let i = 0; i < 4; i++) {
+    const a = plan[i], b = plan[(i + 1) % 4];
+    const cxw = (a.x + b.x) / 2, cyw = (a.y + b.y) / 2;
+    const view = norm3(sub3(cam.eye, { x: cxw, y: cyw, z: (z0 + z1) / 2 }));
+    if (dot3(a.n, view) <= 0) continue;                    // 背向相机的面不画
+    const k = 0.66 + 0.5 * Math.max(0, dot3(a.n, TWIN_LIGHT));   // 环境光打底，背光面不至于全黑
+    twinQuad(ctx, cam, [
+      { x: a.x, y: a.y, z: z0 }, { x: b.x, y: b.y, z: z0 },
+      { x: b.x, y: b.y, z: z1 }, { x: a.x, y: a.y, z: z1 }
+    ], shade(bodyColor, k), 'rgba(8,14,24,0.5)');
+  }
+
+  const top = plan.map(p => ({ x: p.x, y: p.y, z: z1 }));
+  const ok = top.every(p => proj(p, cam));
+  if (ok) twinQuad(ctx, cam, top, shade(bodyHex || (dim ? '#2d3b4d' : '#3d5f92'), 0.95), 'rgba(122,164,224,0.55)');
+}
+
+/**
+ * 竖直圆柱（侧壁 + 顶面椭圆）。
+ * 椭圆短轴按相机俯仰压缩：俯视时接近正圆，侧视时压成一条线——这是让圆盘/探头
+ * 看起来"躺在地面或贴在顶棚"的关键，而不是永远一个正圆贴片。
+ * @return {{x:number,y:number,r:number}|null} 顶面圆心的屏幕位置与半径，供挂 LED 用
+ */
+function twinCylinder(ctx, cam, cx, cy, z0, z1, r, color) {
+  const a = proj({ x: cx, y: cy, z: z1 }, cam);
+  const b = proj({ x: cx, y: cy, z: z0 }, cam);
+  if (!a || !b) return null;
+  const flat = Math.max(0.12, Math.abs(cam.forward.z));
+  const rx = Math.max(1.2, r * a.s);
+  const rxB = Math.max(1.2, r * b.s);
+  const ry = Math.max(0.8, rx * flat);
+  const ryB = Math.max(0.8, rxB * flat);
+
+  // 侧壁：上沿直线 + 右侧下弧 + 下沿直线 + 左侧下弧
+  ctx.beginPath();
+  ctx.moveTo(a.x - rx, a.y);
+  ctx.lineTo(b.x - rxB, b.y);
+  ctx.ellipse(b.x, b.y, rxB, ryB, 0, Math.PI, 0, true);
+  ctx.lineTo(a.x + rx, a.y);
+  ctx.closePath();
+  const lg = ctx.createLinearGradient(a.x - rx, 0, a.x + rx, 0);
+  lg.addColorStop(0, shade(color, 1.05));
+  lg.addColorStop(0.55, shade(color, 0.62));
+  lg.addColorStop(1, shade(color, 0.82));
+  ctx.fillStyle = lg;
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(8,14,24,0.55)';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+
+  // 顶面
+  ctx.beginPath();
+  ctx.ellipse(a.x, a.y, rx, ry, 0, 0, Math.PI * 2);
+  ctx.fillStyle = shade(color, 1.3);
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(150,190,240,0.5)';
+  ctx.stroke();
+  return { x: a.x, y: a.y, r: rx };
+}
+
+/** 设备状态灯：正常是绿点，告警时按等级取色并脉冲呼吸 */
+function twinLed(ctx, cam, x, y, z, color, level, radius) {
+  const sp = proj({ x: x, y: y, z: z }, cam);
+  if (!sp) return null;
+  const r = Math.max(5.5, Math.min(26, (radius || 0.18) * sp.s));
+  if (level) {
+    const pulse = Math.abs(Math.sin(Date.now() / 380));
+    ctx.save();
+    ctx.globalAlpha = 0.24;
+    ctx.fillStyle = color;
+    ctx.beginPath(); ctx.arc(sp.x, sp.y, r * (1.6 + pulse * 1.1), 0, Math.PI * 2); ctx.fill();
+    ctx.restore();
+  }
+  const g = ctx.createRadialGradient(sp.x - r * 0.3, sp.y - r * 0.34, r * 0.06, sp.x, sp.y, r);
+  g.addColorStop(0, 'rgba(255,255,255,0.96)');
+  g.addColorStop(0.24, color);
+  g.addColorStop(0.74, color);
+  g.addColorStop(1, shade(color, 0.48));
+  ctx.fillStyle = g;
+  ctx.beginPath(); ctx.arc(sp.x, sp.y, r, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = 'rgba(8,14,24,0.85)';
+  ctx.lineWidth = 1.2;
+  ctx.stroke();
+  return { x: sp.x, y: sp.y, r: r };
+}
+
+/** 温湿度：壁挂式方盒（百叶进气 + 液晶窗口），装在 2.3 m，配安装杆落到地面 */
+function drawTH(ctx, cam, w, p) {
+  const z = installZ(p), h = DEV_META.TH.h, sx = DEV_META.TH.w, sy = DEV_META.TH.d;
+  const z0 = z - h / 2, z1 = z + h / 2;
+  // 安装杆：从地面撑到盒底，避免设备"悬在空中"看不出怎么装的
+  twinCylinder(ctx, cam, w.x, w.y, 0, z0, 0.05, '#3a4f6e');
+  twinBox(ctx, cam, w.x, w.y, sx, sy, z0, z1, p.stale, DEV_META.TH.body);
+  // 前面板百叶：三条横线 + 右侧液晶窗口
+  const faceY = w.y + sy / 2 + 0.004;
+  for (let i = 0; i < 3; i++) {
+    const zz = z0 + h * (0.2 + i * 0.2);
+    twinLine(ctx, cam, { x: w.x - sx * 0.36, y: faceY, z: zz }, { x: w.x + sx * 0.04, y: faceY, z: zz }, 'rgba(10,18,30,0.75)', 1.6);
+  }
+  twinQuad(ctx, cam, [
+    { x: w.x + sx * 0.12, y: faceY, z: z0 + h * 0.32 }, { x: w.x + sx * 0.42, y: faceY, z: z0 + h * 0.32 },
+    { x: w.x + sx * 0.42, y: faceY, z: z0 + h * 0.72 }, { x: w.x + sx * 0.12, y: faceY, z: z0 + h * 0.72 }
+  ], 'rgba(14,28,44,0.92)', 'rgba(120,170,225,0.55)');
+  return twinLed(ctx, cam, w.x + sx * 0.27, faceY, z0 + h * 0.52, p.level ? p.color : '#35c07f', p.level, 0.1);
+}
+
+/** 感烟：贴顶圆盘（顶棚安装，盘底进气孔），装在 2.9 m，配一段贴顶短杆 */
+function drawSmoke(ctx, cam, w, p) {
+  const z = installZ(p), h = DEV_META.SMOKE.h;
+  // 贴顶短杆：把盘和 3.2 m 层高连起来，一眼能看出"这是顶棚上的探测器"
+  twinCylinder(ctx, cam, w.x, w.y, z + 0.04, ROOM.h - 0.02, 0.028, '#4a5563');
+  const disc = twinCylinder(ctx, cam, w.x, w.y, z - h, z, DEV_META.SMOKE.r, p.stale ? '#48525e' : DEV_META.SMOKE.body);
+  if (!disc) return null;
+  // 顶部安装板（贴顶的那一片，比盘体略大）
+  twinCylinder(ctx, cam, w.x, w.y, z, z + 0.04, DEV_META.SMOKE.r * 1.12, '#3c4652');
+  // 盘底进气环 + 中心指示灯
+  const base = proj({ x: w.x, y: w.y, z: z - h }, cam);
+  if (base) {
+    const rr = Math.max(2.5, DEV_META.SMOKE.r * 0.62 * base.s);
+    ctx.strokeStyle = 'rgba(20,30,44,0.8)';
+    ctx.lineWidth = Math.max(1, rr * 0.22);
+    ctx.beginPath();
+    ctx.ellipse(base.x, base.y, rr, Math.max(1.2, rr * Math.abs(cam.forward.z)), 0, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  return twinLed(ctx, cam, w.x, w.y, z - h - 0.01, p.level ? p.color : '#35c07f', p.level, 0.14);
+}
+
+/** 可燃气体：低位立杆 + 探头体 + 防溅罩。装在 0.42 m（有机溶剂蒸气比空气重，取低位） */
+function drawGas(ctx, cam, w, p) {
+  const z = installZ(p);
+  const body = p.stale ? '#5a4a33' : DEV_META.GAS.body;
+  // 立杆：从地面到探头底部
+  twinCylinder(ctx, cam, w.x, w.y, 0, Math.max(0.1, z - 0.2), 0.05, '#41506a');
+  // 探头体
+  twinCylinder(ctx, cam, w.x, w.y, Math.max(0.08, z - 0.2), z + 0.22, DEV_META.GAS.r, body);
+  // 防溅罩（比探头略大的圆盘，罩在上方）
+  twinCylinder(ctx, cam, w.x, w.y, z + 0.22, z + 0.3, DEV_META.GAS.r * 1.5, '#6b5327');
+  // 进气格栅：探头顶盖同心环
+  const top = proj({ x: w.x, y: w.y, z: z + 0.31 }, cam);
+  if (top) {
+    const rr = Math.max(2.5, DEV_META.GAS.r * 1.15 * top.s);
+    ctx.strokeStyle = 'rgba(255,210,135,0.55)';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.ellipse(top.x, top.y, rr, Math.max(1.2, rr * Math.abs(cam.forward.z)), 0, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  return twinLed(ctx, cam, w.x, w.y, z + 0.06, p.level ? p.color : '#35c07f', p.level, 0.11);
+}
+
+/** 门磁：门框侧一小块磁体 + 磁簧对齐线，装在 1.15 m */
+function drawDoor(ctx, cam, w, p) {
+  const z = installZ(p), h = DEV_META.DOOR.h, sx = DEV_META.DOOR.w, sy = DEV_META.DOOR.d;
+  twinBox(ctx, cam, w.x, w.y, sx, sy, z - h / 2, z + h / 2, p.stale, DEV_META.DOOR.body);
+  // 磁簧对齐线：门磁与磁铁之间那道细缝
+  twinLine(ctx, cam, { x: w.x, y: w.y + sy, z: z - h * 0.3 }, { x: w.x, y: w.y + sy + 0.04, z: z - h * 0.3 },
+    'rgba(190,220,255,0.8)', 1.6);
+  return twinLed(ctx, cam, w.x, w.y, z + h / 2 + 0.02, p.level ? p.color : '#35c07f', p.level, 0.09);
+}
+
+/* ==========================================================================
+ * 2026-12-25 新增的五类专业测点模型
+ *
+ * 为什么每类都单独建模而不复用 drawOther 的"通用立柱 + 球"：
+ *   孪生大屏的价值在于"看到形状就知道这台设备在防什么"。漏液盘铺在地上、
+ *   风速探头插在管子里、热电偶从炉顶插进炉膛——安装形态本身就是信息。
+ *   复用通用立柱会让 A303/A304/A305 看起来像装了一排一样的棒棒糖。
+ *
+ * 共同约定（与 drawTH/drawGas 保持一致，避免风格割裂）：
+ *   1) 设备本体都落在 installZ(p) 标高上、由 p.stale 决定是否灰化；
+ *   2) 每个模型末尾必须 return 一个 twinLed 结果，返回 null 会被 collectDevices 跳过（含悬浮标签）；
+ *   3) 不在 z=0 以下画任何东西，否则穿地坪。
+ * ========================================================================== */
+
+/** 有毒气体（氯气 / VOC）：低位立杆探头 + 防溅罩，装在 0.42 m（比空气重，取低位） */
+function drawToxic(ctx, cam, w, p) {
+  const z = installZ(p), m = DEV_META.TOXIC;
+  const body = p.stale ? '#2f4a44' : m.body;
+  twinCylinder(ctx, cam, w.x, w.y, 0, Math.max(0.1, z - 0.2), 0.05, '#41506a');      // 立杆
+  twinCylinder(ctx, cam, w.x, w.y, Math.max(0.08, z - 0.2), z + 0.22, m.r, body);    // 罐体
+  // 防溅罩：进气口上方一圈短檐，避免酸液飞溅堵住电化学传感器
+  twinCylinder(ctx, cam, w.x, w.y, z + 0.16, z + 0.24, m.r * 1.45, '#243a35');
+  return twinLed(ctx, cam, w.x, w.y, z + 0.06, p.level ? p.color : '#35c07f', p.level, 0.11);
+}
+
+/** 漏液：贴地扁盘 + 沿地面拉出的检测绳，装在 0.08 m（盘厚 0.06 m，不穿地坪） */
+function drawLeak(ctx, cam, w, p) {
+  const z = installZ(p), m = DEV_META.LEAK;
+  twinCylinder(ctx, cam, w.x, w.y, 0.005, 0.005 + m.h, m.r, p.stale ? '#3a4652' : m.body);
+  // 漏水绳：从盘心朝电解槽一侧（+x）沿地坪拉出 1.2 m，表示绳体的实际走向
+  twinLine(ctx, cam, { x: w.x, y: w.y, z: 0.035 }, { x: w.x + 1.2, y: w.y, z: 0.035 },
+    'rgba(140,200,240,0.85)', 2.2);
+  return twinLed(ctx, cam, w.x, w.y, 0.005 + m.h + 0.01, p.level ? p.color : '#35c07f', p.level, 0.13);
+}
+
+/** 粉尘：壁挂采样盒（进气嘴朝下）+ 落地安装杆，装在呼吸带 1.50 m */
+function drawDust(ctx, cam, w, p) {
+  const z = installZ(p), m = DEV_META.DUST;
+  const z0 = z - m.h / 2, z1 = z + m.h / 2;
+  twinCylinder(ctx, cam, w.x, w.y, 0, z0, 0.045, '#3a4f6e');                          // 安装杆
+  twinBox(ctx, cam, w.x, w.y, m.w, m.d, z0, z1, p.stale, p.stale ? '#4a4132' : m.body); // 采样盒
+  twinCylinder(ctx, cam, w.x, w.y, Math.max(0.02, z0 - 0.12), z0, 0.05, '#2b3f5c');   // 朝下的进气嘴
+  return twinLed(ctx, cam, w.x + m.w * 0.34, w.y, z, p.level ? p.color : '#35c07f', p.level, 0.08);
+}
+
+/** 排风风速：探头体 + 接通吊顶的支管 + 叶轮十字，装在 2.60 m */
+function drawWind(ctx, cam, w, p) {
+  const z = installZ(p), m = DEV_META.WIND;
+  twinCylinder(ctx, cam, w.x, w.y, z - m.h, z, m.r, p.stale ? '#55606c' : m.body);    // 探头体
+  twinCylinder(ctx, cam, w.x, w.y, z, Math.max(z + 0.3, ROOM.h - 0.02), 0.09, '#55637a'); // 竖直支管
+  // 叶轮十字：告诉人"这里测的是风"
+  const rr = m.r * 0.85;
+  twinLine(ctx, cam, { x: w.x - rr, y: w.y, z: z - m.h * 0.5 }, { x: w.x + rr, y: w.y, z: z - m.h * 0.5 }, 'rgba(210,228,245,0.9)', 1.6);
+  twinLine(ctx, cam, { x: w.x, y: w.y - rr, z: z - m.h * 0.5 }, { x: w.x, y: w.y + rr, z: z - m.h * 0.5 }, 'rgba(210,228,245,0.9)', 1.6);
+  return twinLed(ctx, cam, w.x, w.y, z + 0.03, p.level ? p.color : '#35c07f', p.level, 0.10);
+}
+
+/** 炉膛温度：接线盒 + K 型铠装杆（从炉顶插孔下伸入炉膛），装在 1.10 m */
+function drawOven(ctx, cam, w, p) {
+  const z = installZ(p), m = DEV_META.OVEN;
+  twinBox(ctx, cam, w.x, w.y, 0.22, 0.14, z + 0.10, z + 0.28, p.stale, p.stale ? '#4a5058' : '#5b636e'); // 接线盒
+  twinCylinder(ctx, cam, w.x, w.y, 0.55, z + 0.10, m.r, p.stale ? '#5a6068' : '#9aa6b4');               // 铠装杆
+  // 与炉体相连的斜撑：探头不是悬空的，它固定在炉顶上
+  twinLine(ctx, cam, { x: w.x, y: w.y, z: z + 0.2 }, { x: w.x, y: w.y + 0.55, z: 0.92 }, 'rgba(150,170,200,0.7)', 1.6);
+  return twinLed(ctx, cam, w.x, w.y, z + 0.30, p.level ? p.color : '#35c07f', p.level, 0.09);
+}
+
+/** 其它类型：通用立柱 + 顶部球 */
+function drawOther(ctx, cam, w, p) {
+  const z = installZ(p);
+  twinCylinder(ctx, cam, w.x, w.y, 0, z, DEV_META.OTHER.r, p.stale ? '#2c3a4a' : DEV_META.OTHER.body);
+  return twinLed(ctx, cam, w.x, w.y, z + 0.03, p.level ? p.color : '#35c07f', p.level, 0.09);
+}
+
+/**
+ * 设备：先按 devCode 聚合（一台设备出多个测点只画一个模型），再按安装高度分层落位。
+ * 每台设备作为一个独立绘制任务入队，深度取安装高度处，交给 drawRoom 与家具、门一起排序——
+ * 这样相机转到任何一侧，近处的柜子都不会被远处的探头压在下面。
+ */
+function collectDevices(ctx, queue, cam, room, labels) {
+  const src = pointListFor(room);
+  const groups = new Map();
+  src.forEach(function (it) {
+    const p = it.p;
+    const key = (p.devCode && p.devCode !== '-' ? p.devCode : 'M' + p.metricId);
+    if (!groups.has(key)) {
+      groups.set(key, { devCode: key, devType: p.devType || 'OTHER', z: installZ(p), items: [] });
+    }
+    const g = groups.get(key);
+    g.items.push(it);
+    const pz = installZ(p);
+    if (pz > g.z) g.z = pz;               // 同设备多测点取较高者，模型只画一次
+  });
+
+  /** 一台设备的完整绘制：地面光斑 → 几何体 → 过期/选中环 → 命中缓存 → 收标签 */
+  function paintDevice(g, w, worst, color) {
+    const anchor = g.items[0].p;
+    const base = proj({ x: w.x, y: w.y, z: 0.02 }, cam);
+    if (base) {
+      ctx.save();
+      ctx.globalAlpha = worst.p.level ? 0.45 : 0.2;
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.ellipse(base.x, base.y, Math.max(5, 0.55 * base.s), Math.max(2.5, 0.26 * base.s), 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // 按类型分派几何体
+    let head = null;
+    const merged = { devType: g.devType, z: g.z, level: worst.p.level, color: color, stale: worst.p.stale, name: anchor.name, unit: anchor.unit };
+    switch (g.devType) {
+      case 'TH': head = drawTH(ctx, cam, w, merged); break;
+      case 'SMOKE': head = drawSmoke(ctx, cam, w, merged); break;
+      case 'GAS': head = drawGas(ctx, cam, w, merged); break;
+      case 'DOOR': head = drawDoor(ctx, cam, w, merged); break;
+      case 'TOXIC': head = drawToxic(ctx, cam, w, merged); break;
+      case 'LEAK': head = drawLeak(ctx, cam, w, merged); break;
+      case 'DUST': head = drawDust(ctx, cam, w, merged); break;
+      case 'WIND': head = drawWind(ctx, cam, w, merged); break;
+      case 'OVEN': head = drawOven(ctx, cam, w, merged); break;
+      default: head = drawOther(ctx, cam, w, merged);
+    }
+    if (!head) return;
+
+    // 数据过期：灰色虚环（不改告警色，避免掩盖风险）
+    if (worst.p.stale) {
+      ctx.save();
+      ctx.setLineDash([3, 3]);
+      ctx.strokeStyle = 'rgba(150,168,192,0.95)';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath(); ctx.arc(head.x, head.y, head.r + 3.5, 0, Math.PI * 2); ctx.stroke();
+      ctx.restore();
+    }
+
+    // 选中环：以设备为粒度，整台设备高亮
+    const selected = g.items.some(it => it.i === state.twinSelected);
+    if (selected) {
+      ctx.strokeStyle = '#58a6ff'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(head.x, head.y, head.r + 6, 0, Math.PI * 2); ctx.stroke();
+    }
+
+    // 命中缓存：点击时按屏幕距离判定，命中后选该设备的主测点
+    g.items.forEach(function (it) {
+      it.p._sx = head.x; it.p._sy = head.y; it.p._sr = Math.max(15, head.r + 8);
+    });
+
+    // 全楼视图只在告警时标注数值，避免 31 个标签糊成一片
+    const showLabel = state.twinMode !== 'floor' || !!worst.p.level || selected;
+    if (showLabel) labels.push({ g: g, color: color, x: head.x, y: head.y, r: head.r });
+  }
+
+  groups.forEach(function (g) {
+    const w = world3(g.items[0].p.x, g.items[0].p.y, 0, room);
+    const worst = g.items.reduce((a, b) => (b.p.level || 0) > (a.p.level || 0) ? b : a, g.items[0]);
+    const color = worst.p.level ? (worst.p.color || LEVEL_COLOR[worst.p.level]) : (worst.p.stale ? '#7d8ba1' : '#35c07f');
+    queue.push({
+      depth: depthAt(cam, w.x, w.y, g.z),
+      draw: function () { paintDevice(g, w, worst, color); }
+    });
+  });
+}
+
+/**
+ * 孪生标签的数值格式表：按测点后缀把小数位**定死**。
+ *
+ * <p>为什么不能直接用 `numText()`：它是 `parseFloat(n.toFixed(2))`，
+ * 会把尾零吃掉——温度 24.0 渲染成 "24"、23.6 渲染成 "23.6"，同一个探头
+ * 相邻两次刷新的字符宽度不同，标签框就跟着伸缩，肉眼看到的就是"数字在抖/标签在闪"。
+ * 现在每个量级固定位数（温度 1 位、ppm 2 位、粉尘 0 位…），宽度恒定。</p>
+ */
+const TWIN_DIGITS = {
+  temp: 1, humi: 1, oven: 1,
+  smoke: 2, toxic: 2, wind: 2,
+  gas: 1,
+  leak: 0, dust: 0, door: 0
+};
+
+/**
+ * 标签面板的"基准朝向"与"最小压缩比"。
+ * 标签不再是一张贴死在屏幕上的卡片，而是立在设备上方的一块半透明面板：
+ * 相机方位角相对基准朝向转开多少，面板就横向压缩多少（cos），同时带一点斜切，
+ * 转到接近侧面时压到 MIN_K，配合透明度淡出，避免像贴纸一样糊在屏幕上。
+ */
+const TWIN_LABEL_YAW = 0.78;    // 与默认机位 theta 一致：默认视角下完全不压缩
+const TWIN_LABEL_MIN_K = 0.55;  // 压缩下限，再小文字就认不出了
+
+/** 按后缀取小数位；后缀不认识时退回按单位判断，最后兜底 1 位 */
+function twinDigits(p) {
+  // 开关量/计数类先按测点名识别：孪生快照里门磁与漏液的 unit 是空串，
+  // 只靠单位兜底会被判成 1 位小数，显示成"门磁状态 0.0"——开关量显示小数没有意义。
+  const n = String((p && p.name) || '');
+  if (n.indexOf('门磁') >= 0 || n.indexOf('漏液') >= 0) return 0;
+  if (n.indexOf('粉尘') >= 0) return 0;
+  const suffix = String((p && p.metricCode) || '').split('-').pop();
+  if (TWIN_DIGITS[suffix] !== undefined) return TWIN_DIGITS[suffix];
+  const u = String((p && p.unit) || '');
+  if (u.indexOf('ppm') >= 0) return 2;
+  if (u === '%obs/m' || u === 'm/s') return 2;
+  if (u === '%LEL' || u === '℃' || u === '%RH') return 1;
+  if (u === 'μg/m³') return 0;
+  return 1;
+}
+
+/**
+ * 标签上的数值文本：值没变就复用上次的字符串，且同一测点 1 秒内不重复格式化。
+ *
+ * <p>两重目的：①WebSocket 高频推送时数字不会每帧跳一次；②`toFixed` 结果稳定，
+ * 避免"24.0 → 24"这类宽度漂移。注意只在**值真的变了**时更新，不做平滑——
+ * 平滑会掩盖真实突变，告警判据是要能看出来的。</p>
+ */
+function twinValueText(p) {
+  if (!state.twinTagText) state.twinTagText = new Map();
+  const key = p.metricId !== undefined ? p.metricId : (p.devCode + '|' + p.name);
+  const now = Date.now();
+  const hit = state.twinTagText.get(key);
+  if (hit && hit.v === p.value && now - hit.t < 1000) return hit.s;
+  const txt = (p.value === null || p.value === undefined || p.value === '')
+    ? '--'
+    : Number(p.value).toFixed(twinDigits(p));
+  state.twinTagText.set(key, { v: p.value, s: txt, t: now });
+  return txt;
+}
+
+/**
+ * 设备数值标签：全部几何体落笔后统一画，分行显示多测点，并做矩形避让。
+ * 避让策略：八个候选方位依次尝试（右上→左上→正上→右下→左下→正下→再逐级上移），
+ * 而不是一律往上堆——否则低角视角下几个设备的标签会连成一条竖线，互相压盖。
+ *
+ * <p>防频闪的四条规矩（2026-12-25 规范）：
+ * <ol>
+ *   <li><b>槽宽按模板算</b>：用"8888"的宽度占位，与当前数值无关，标签框不会伸缩；</li>
+ *   <li><b>方位迟滞</b>：记住上次用的方位并优先复用，只在真的冲突时才换，
+ *       否则一帧"换到左边"、下一帧"换回右边"，看起来就是标签左右闪；</li>
+ *   <li><b>文字左对齐、起点固定</b>：数值位数变化只影响右端，不会把测点名推来推去；</li>
+ *   <li><b>坐标取整</b>：标签与引线落到整像素，避免亚像素抖动导致的糊边/发虚。</li>
+ * </ol></p>
+ */
+function drawDeviceLabels(ctx, labels) {
+  // 绘制顺序固定：深度排序每帧都可能变，若标签顺序随之变，避让结果就会整体重排 → 视觉"闪一下"
+  labels.sort(function (a, b) { return String(a.g.devCode).localeCompare(String(b.g.devCode)); });
+  const occupied = labels.map(l => ({ x: l.x - l.r - 3, y: l.y - l.r - 3, w: 2 * l.r + 6, h: 2 * l.r + 6 }));
+  if (!state.twinLabelDir) state.twinLabelDir = {};
+  ctx.font = '11px Consolas, sans-serif';
+  const numW = ctx.measureText('8888').width;   // 数值区固定宽度（覆盖 0.00—9999 的显示宽度）
+
+  labels.forEach(function (lb) {
+    const lines = lb.g.items.map(function (it) {
+      return it.p.name + ' ' + twinValueText(it.p) + (it.p.unit || '');
+    });
+    const tw = Math.max.apply(null, lb.g.items.map(function (it) {
+      return ctx.measureText(it.p.name + ' ').width + numW + ctx.measureText(it.p.unit || '').width;
+    }).concat([ctx.measureText(lb.g.devCode || '').width]));
+    const slot = { w: tw + 14, h: 14 * lines.length + 10 };
+    const gap = lb.r + 6;
+    let cands = [
+      { x: lb.x + gap, y: lb.y - slot.h / 2, dir: 'right' },
+      { x: lb.x - gap - slot.w, y: lb.y - slot.h / 2, dir: 'left' },
+      { x: lb.x - slot.w / 2, y: lb.y - gap - slot.h, dir: 'up' },
+      { x: lb.x + gap, y: lb.y + gap, dir: 'right' },
+      { x: lb.x - gap - slot.w, y: lb.y + gap, dir: 'left' },
+      { x: lb.x - slot.w / 2, y: lb.y + gap, dir: 'down' }
+    ];
+    // 方位迟滞：把上次的方位提到最前（sort 是稳定的，其余相对顺序不变）
+    const preferDir = state.twinLabelDir[lb.g.devCode];
+    if (preferDir) {
+      cands.sort(function (a, b) { return (b.dir === preferDir ? 1 : 0) - (a.dir === preferDir ? 1 : 0); });
+    }
+    let pos = null;
+    for (let ci = 0; ci < cands.length && !pos; ci++) {
+      const c0 = cands[ci];
+      const clash = occupied.some(q =>
+        c0.x < q.x + q.w + 4 && c0.x + slot.w + 4 > q.x &&
+        c0.y < q.y + q.h + 3 && c0.y + slot.h + 3 > q.y);
+      if (!clash) pos = c0;
+    }
+    if (!pos) {
+      // 全部方位都被占：回到"正上方逐级上移"的老办法，至少不压在设备上
+      let ly = lb.y - gap - slot.h;
+      for (let guard = 0; guard < 8; guard++) {
+        const clash = occupied.some(q =>
+          lb.x - slot.w / 2 < q.x + q.w + 4 && lb.x + slot.w / 2 + 4 > q.x &&
+          ly < q.y + q.h + 3 && ly + slot.h + 3 > q.y);
+        if (!clash) break;
+        ly -= slot.h + 4;
+      }
+      pos = { x: lb.x - slot.w / 2, y: ly, dir: 'up' };
+    }
+    // 随角度转动：面板绕自身竖轴随相机方位角旋转 → 横向按 cos 压缩并带轻微斜切
+    const camTheta = (state.twinCam && typeof state.twinCam.theta === 'number') ? state.twinCam.theta : TWIN_LABEL_YAW;
+    const dAng = camTheta - TWIN_LABEL_YAW;
+    const yawK = Math.max(TWIN_LABEL_MIN_K, Math.min(1, Math.abs(Math.cos(dAng))));
+    const shear = 0.09 * Math.sin(dAng);
+    const drawW = slot.w * yawK;
+    // 底板由不透明改为半透明：正对时约 0.46，转到侧面淡到约 0.30（文字始终保持可读）
+    const plateAlpha = (0.30 + 0.16 * yawK).toFixed(3);
+    // 落到整像素，并把标签夹在画布内：贴边设备（门磁、贴墙探头）的标签原来会被裁掉半截
+    const cvW = ctx.canvas.clientWidth || 0, cvH = ctx.canvas.clientHeight || 0;
+    let px = Math.round(pos.x), py = Math.round(pos.y);
+    if (cvW > drawW + 8) px = Math.max(4, Math.min(cvW - drawW - 4, px));
+    if (cvH > slot.h + 8) py = Math.max(4, Math.min(cvH - slot.h - 4, py));
+    pos = { x: px, y: py, dir: pos.dir };
+    // 避让仍按未压缩的原始宽高登记：否则每转一点角度就重新排一次，等于把"频闪"请回来
+    occupied.push({ x: pos.x, y: pos.y, w: slot.w, h: slot.h });
+    state.twinLabelDir[lb.g.devCode] = pos.dir;
+
+    // 标签被推离设备 → 画一根引线，避免认错归属（端点跟着压缩后的面板边缘走）
+    const ax = pos.dir === 'left' ? pos.x + drawW : (pos.dir === 'right' ? pos.x : lb.x);
+    const ay = pos.dir === 'up' ? pos.y + slot.h : (pos.dir === 'down' ? pos.y : lb.y);
+    if (Math.hypot(ax - lb.x, ay - lb.y) > lb.r + 8) {
+      ctx.strokeStyle = 'rgba(150,180,220,' + (0.28 + 0.12 * yawK).toFixed(3) + ')';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(Math.round(lb.x), Math.round(lb.y - (pos.dir === 'down' ? -lb.r : lb.r)));
+      ctx.lineTo(Math.round(ax), Math.round(ay));
+      ctx.stroke();
+    }
+    // 在面板自身的坐标里画（0,0 为左上角），压缩与斜切交给 transform，圆角与内边距都不用手算
+    ctx.save();
+    ctx.transform(yawK, 0, shear, 1, pos.x, pos.y);
+    ctx.fillStyle = 'rgba(9,16,28,' + plateAlpha + ')';
+    roundRect(ctx, 0, 0, slot.w, slot.h, 4);
+    ctx.fill();
+    ctx.strokeStyle = lb.g.items.some(it => it.p.level) ? 'rgba(200,90,80,0.55)' : 'rgba(120,165,225,0.32)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    // 左对齐 + 固定 7 px 内边距：文字长度变化只影响右端，不会左右游移
+    ctx.textAlign = 'left';
+    lines.forEach(function (s, kk) {
+      const p0 = lb.g.items[kk].p;
+      ctx.fillStyle = p0.level ? lb.color : 'rgba(226,236,250,0.95)';
+      ctx.fillText(s, 7, 15 + kk * 14);
+    });
+    ctx.restore();
+  });
+}
+
+/** 当前房间该显示哪些点（全楼视图按实验室过滤） */
+function pointListFor(room) {
+  if (state.twinMode !== 'floor') {
+    return (state.twinPoints || []).map((p, i) => ({ p: p, i: i }));
+  }
+  const out = [];
+  (state.twinAll || []).forEach(function (snap) {
+    if (snap.labId !== room.labId) return;
+    (snap.points || []).forEach(function (p, i) {
+      p.__labId = snap.labId;
+      out.push({ p: p, i: i });
+    });
+  });
+  return out;
+}
+
+/** 全楼视图的房间名牌：平铺在房间地板中央（避开上方设备与家具），带告警数角标 */
+function twinRoomLabel(ctx, cam, room) {
+  const mid = proj({ x: room.ox + room.w * 0.5, y: room.oy + room.d * 0.5, z: 0.02 }, cam);
+  if (!mid) return;
+  const s = cam.f / cam.dist;                       // 近似像素/米，用于字号自适应
+  const fs = Math.max(8, Math.min(15, s * 0.58));
+  ctx.font = '600 ' + fs.toFixed(1) + 'px "Microsoft YaHei", sans-serif';
+  ctx.textAlign = 'center';
+  const text = room.name;
+  const tw = ctx.measureText(text).width;
+  const bw = tw + fs * 1.5;
+  const bh = fs * 1.85;
+  // 椭圆底盘：贴合地板透视，像印在地面上的铭牌
+  ctx.beginPath();
+  ctx.ellipse(mid.x, mid.y, bw / 2, bh / 2, 0, 0, Math.PI * 2);
+  ctx.fillStyle = room.alarmCount ? 'rgba(46,18,20,0.62)' : 'rgba(10,20,35,0.55)';
+  ctx.fill();
+  ctx.strokeStyle = room.alarmCount ? 'rgba(226,120,110,0.7)' : 'rgba(90,130,180,0.45)';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+  ctx.fillStyle = room.alarmCount ? '#ffc0b8' : 'rgba(200,220,245,0.8)';
+  ctx.fillText(text, mid.x, mid.y + fs * 0.35);
+  // 告警角标
+  if (room.alarmCount) {
+    const bx = mid.x + bw / 2 - fs * 0.2;
+    const by = mid.y - bh / 2 + fs * 0.2;
+    ctx.beginPath();
+    ctx.arc(bx, by, fs * 0.62, 0, Math.PI * 2);
+    ctx.fillStyle = '#e2483c';
+    ctx.fill();
+    ctx.fillStyle = '#fff';
+    ctx.font = '700 ' + (fs * 0.72).toFixed(1) + 'px "Microsoft YaHei", sans-serif';
+    ctx.fillText(String(room.alarmCount), bx, by + fs * 0.26);
+  }
+  ctx.textAlign = 'left';
+}
+
+
+/** 渲染循环：只在孪生页可见时跑；自转用正弦摆动，避免绕到墙背后 */
+function twinTick() {
+  const page = document.getElementById('page-twin');
+  if (!page || page.classList.contains('hide')) { state.twinRaf = null; return; }
+  const c = state.twinCam;
+  if (c.auto) {
+    c.t += 0.008;
+    c.theta = 0.78 + Math.sin(c.t) * 0.55;                 // 0.23—1.33 rad，始终从固定一侧俯视
+    c.phi = 0.46 + Math.sin(c.t * 0.7) * 0.05;
+  }
+  // 空闲降频：关掉自转且没有告警呼吸灯时，画面本来就静止，
+  // 仍按 60 fps 重算一遍标签避让只会让文字边缘反复重采样（看着像"闪"）。
+  // 降到约 15 fps，人眼看不出差别；拖动/缩放走的是 drawTwin() 直调，不受影响。
+  const hasLevel = (state.twinPoints || []).some(p => p.level) ||
+    (state.twinAll || []).some(s => (s.points || []).some(p => p.level));
+  state.twinIdleFrame = (state.twinIdleFrame || 0) + 1;
+  if (!c.auto && !hasLevel && state.twinIdleFrame % 4 !== 0) {
+    state.twinRaf = requestAnimationFrame(twinTick);
+    return;
+  }
+  drawTwin();
+  state.twinRaf = requestAnimationFrame(twinTick);
+}
+
+function startTwinLoop() {
+  if (!state.twinRaf) state.twinRaf = requestAnimationFrame(twinTick);
+}
+
+/* 3D 交互：拖拽旋转、滚轮缩放、点击点位、双击复位（拖拽结束的 click 不算点选） */
+(function bindTwin3D() {
+  const canvas = document.getElementById('twinCanvas');
+  let dragging = false, lastX = 0, lastY = 0, moved = 0;
+
+  canvas.addEventListener('mousedown', ev => {
+    dragging = true; moved = 0;
+    lastX = ev.clientX; lastY = ev.clientY;
+    canvas.style.cursor = 'grabbing';
+  });
+
+  window.addEventListener('mousemove', ev => {
+    if (!dragging) return;
+    const dx = ev.clientX - lastX, dy = ev.clientY - lastY;
+    lastX = ev.clientX; lastY = ev.clientY;
+    moved += Math.abs(dx) + Math.abs(dy);
+    const c = state.twinCam;
+    // 水平方向放开 360°：远端墙按相机方位切换、家具与设备按深度排序，转到任何一侧都不会再出现
+    // "近墙压住设备"或"远处探头穿进柜子"。俯仰仍夹在 0.22—1.25，避免钻到地面以下或顶棚以上。
+    c.theta = c.theta + dx * 0.006;
+    c.phi = Math.min(1.25, Math.max(0.22, c.phi + dy * 0.004));
+    c.auto = false;
+    updateTwinAutoBtn();
+    drawTwin();
+  });
+
+  window.addEventListener('mouseup', () => {
+    dragging = false;
+    canvas.style.cursor = 'crosshair';
+  });
+
+  canvas.addEventListener('wheel', ev => {
+    ev.preventDefault();
+    const c = state.twinCam;
+    c.zoom = Math.min(2.6, Math.max(0.5, c.zoom * (1 + ev.deltaY * 0.0012)));
+    drawTwin();
+  }, { passive: false });
+
+  canvas.addEventListener('click', ev => {
+    if (moved > 6) return;                                   // 刚拖拽过，不当作点选
+    const rect = canvas.getBoundingClientRect();
+    const mx = ev.clientX - rect.left, my = ev.clientY - rect.top;
+    // 全楼视图下点位分散在 5 间实验室，先按"最近命中"找到那台设备，再判断要不要切实验室
+    let hit = null, best = 1e9;
+    const scan = state.twinMode === 'floor'
+      ? (state.twinAll || []).reduce((acc, s) => acc.concat((s.points || []).map(p => ({ p: p, labId: s.labId }))), [])
+      : state.twinPoints.map(p => ({ p: p, labId: state.twinLabId }));
+    scan.forEach(function (it) {
+      const p = it.p;
+      if (p._sx === undefined) return;
+      const d = Math.hypot(p._sx - mx, p._sy - my);
+      if (d <= (p._sr || 14) && d < best) { best = d; hit = it; }
+    });
+    if (!hit) return;
+    if (state.twinMode === 'floor') {
+      // 点全楼里的设备 → 直接钻进那间实验室的精模，并选中被点的那台设备
+      const labId = hit.labId;
+      setTwinMode('lab').then(function () {
+        const sel = document.getElementById('twinLab');
+        if (sel) sel.value = String(labId);
+        state.twinLabId = labId;
+        loadTwin();
+      });
+      return;
+    }
+    const idx = state.twinPoints.indexOf(hit.p);
+    if (idx >= 0) selectTwinPoint(idx);
+  });
+
+  canvas.addEventListener('dblclick', () => resetTwinView());
+
+  // 触摸：单指旋转、双指缩放
+  let pinch = 0;
+  canvas.addEventListener('touchstart', ev => {
+    if (ev.touches.length === 2) {
+      pinch = Math.hypot(ev.touches[0].clientX - ev.touches[1].clientX,
+                         ev.touches[0].clientY - ev.touches[1].clientY);
+    } else if (ev.touches.length === 1) {
+      lastX = ev.touches[0].clientX; lastY = ev.touches[0].clientY; moved = 0;
+    }
+  }, { passive: true });
+
+  canvas.addEventListener('touchmove', ev => {
+    const c = state.twinCam;
+    if (ev.touches.length === 2 && pinch) {
+      const d = Math.hypot(ev.touches[0].clientX - ev.touches[1].clientX,
+                           ev.touches[0].clientY - ev.touches[1].clientY);
+      c.zoom = Math.min(2.6, Math.max(0.5, c.zoom * (pinch / (d || 1))));
+      pinch = d;
+      drawTwin();
+    } else if (ev.touches.length === 1) {
+      const dx = ev.touches[0].clientX - lastX, dy = ev.touches[0].clientY - lastY;
+      lastX = ev.touches[0].clientX; lastY = ev.touches[0].clientY;
+      moved += Math.abs(dx) + Math.abs(dy);
+      c.theta = c.theta + dx * 0.006;
+      c.phi = Math.min(1.25, Math.max(0.22, c.phi + dy * 0.004));
+      c.auto = false;
+      updateTwinAutoBtn();
+      drawTwin();
+    }
+  }, { passive: true });
+})();
+
+document.getElementById('twinBody').addEventListener('click', ev => {
+  const tr = ev.target.closest('tr[data-idx]');
+  if (tr) selectTwinPoint(Number(tr.dataset.idx));
+});
+
+/** 选中点位：表格行高亮 + 右侧竖排详情表（含设备类型与安装高度的建模依据） */
+function selectTwinPoint(idx) {
+  state.twinSelected = idx;
+  renderTwinTable();
+  drawTwin();
+  const hit = state.twinPoints[idx];
+  if (!hit) return;
+  const lvText = hit.level ? ['', '一级', '二级', '三级'][hit.level] : '正常';
+  const meta = DEV_META[hit.devType] || DEV_META.OTHER;
+  // 同一台设备上的兄弟测点：告诉值班人员这台设备还测了什么，避免以为漏了数据
+  const siblings = state.twinPoints
+    .filter(p => p.devCode === hit.devCode && p.metricId !== hit.metricId)
+    .map(p => p.name + ' ' + numText(p.value) + (p.unit || ''))
+    .join('、');
+  const rows = [
+    ['测点', hit.name],
+    ['设备', hit.devCode + '（' + meta.label + '）'],
+    ['安装高度', Number(installZ(hit)).toFixed(2) + ' m（' + installBasis(hit.devType) + '）'],
+    ['数值', numText(hit.value) + ' ' + (hit.unit || '')],
+    ['状态', (hit.stale ? '数据过期 / ' : '') + lvText],
+    ['数据时间', fmtTime(hit.ts)],
+    ['质量位', hit.quality === 1 ? '1（可疑）' : '0（正常）'],
+    ['平面坐标', Number(hit.x).toFixed(3) + ', ' + Number(hit.y).toFixed(3)]
+  ];
+  if (siblings) rows.push(['同机其它测点', siblings]);
+  document.getElementById('pointDetail').innerHTML =
+    '<table class="kv"><tbody>' + rows.map(r =>
+      '<tr><td>' + esc(r[0]) + '</td><td>' + esc(r[1]) + '</td></tr>').join('') + '</tbody></table>';
+}
+
+/** 安装高度的依据说明：写清"为什么装这么高"，答辩时可直接引用 */
+function installBasis(devType) {
+  switch (devType) {
+    case 'SMOKE': return '贴顶安装，距顶 0.3 m 内';
+    case 'GAS': return '比空气重的蒸气，距地 0.3—0.6 m';
+    case 'TOXIC': return '有毒气体，比空气重取低位 0.42 m（GB/T 50493-2019）';
+    case 'LEAK': return '漏水绳铺在槽体下方地坪，盘厚 0.06 m';
+    case 'DUST': return '呼吸带采样 1.50 m（GBZ 2.1）';
+    case 'WIND': return '排风支管内 2.60 m，测柜面/管内风速';
+    case 'OVEN': return '炉顶插孔插入炉膛，接线盒高出炉顶 0.95 m';
+    case 'TH': return '壁挂高处，避开热源与呼吸带';
+    case 'DOOR': return '门框边，常闭磁簧对齐';
+    default: return '通用安装高度';
+  }
+}
+
+/** 孪生 WebSocket：接收后端推送的快照，就地更新点位后重绘 */
+function connectTwinWs(labId) {
+  if (state.twinWs) { try { state.twinWs.close(); } catch (e) {} }
+  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+  const url = proto + '://' + location.host + '/ws/twin?labId=' + labId + '&token=' + state.token;
+  try {
+    const ws = new WebSocket(url);
+    state.twinWs = ws;
+    ws.onmessage = ev => {
+      try {
+        const data = JSON.parse(ev.data);
+        const snap = data.data || data;
+        if (snap && snap.points) {
+          const selected = state.twinSelected;
+          state.twinPoints = snap.points;
+          state.twinSelected = selected;
+          // 全楼总览缓存同步刷新：否则同一时刻两个视图显示的告警不一致
+          const k = (state.twinAll || []).findIndex(s => s.labId === snap.labId);
+          if (k >= 0) state.twinAll[k] = snap;
+          if (state.twinMode === 'lab') {
+            document.getElementById('twinMeta').textContent =
+              snap.building + ' ' + snap.floorNo + ' 层 · ' + snap.labName +
+              ' · 未关闭告警 ' + snap.alarmCount + ' 条 · 设备 ' + countDevices(snap.points) +
+              ' 台 / 测点 ' + snap.points.length + ' 个';
+          }
+          drawTwin();
+          renderTwinTable();
+        }
+      } catch (e) { /* 忽略非快照消息 */ }
+    };
+    ws.onclose = () => { /* 页面切换或令牌失效时静默关闭 */ };
+  } catch (e) {
+    console.warn('WebSocket 不可用，改为轮询', e);
+    setInterval(loadTwin, 5000);
+  }
+}
+
+/* ==========================================================================
+   8. 演练台：剧本引擎 + 测点级注入 + 一键复位 + 产出回溯
+   —— 设计思路：
+      1) 单个“场景按钮”只能证明“能报警”，证明不了“业务闭环”。
+         这里把注入、等待、自动确认、自动关单、回落、复位串成“剧本”，
+         一条龙跑完，答辩时可以边播边切窗口看四个页面同步变化；
+      2) 剧本步骤是 {label, run} 或 {label, wait} 的数组，新剧本只要往
+         DEMO_SCRIPTS 里加一项，无需改渲染与执行逻辑；
+      3) 所有注入都通过 /api/demo/* 走真实链路（同真实网关报文同一入口），
+         不是前端假造数据。
+   ========================================================================== */
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+/** 演示用实验室切换（独立于看板，避免看剧本时把看板切走） */
+function onDemoLabChange() {
+  state.demoLabId = Number(document.getElementById('demoLab').value || 0) || null;
+  state.demoPoints = [];
+  state.spec = null;          // 换实验室必须重拉规格，否则阈值与量程还是上一间的
+  state.specEdits = {};
+  document.getElementById('specList').innerHTML = '<div class="empty-cell">加载测点规格中…</div>';
+  loadInjectSpec(false);
+  loadDemoOutput();
+}
+
+/* ---------- 8.1 剧本定义 ---------- */
+
+/** 测点名兼容：看板接口用 name，告警/孪生接口用 metricName */
+function pointName(p) { return String((p && (p.metricName || p.name)) || ''); }
+
+/** 取当前演练实验室的测点清单（后续按名字找 metricId） */
+async function ensureDemoPoints() {
+  if (state.demoPoints && state.demoPoints.length) return state.demoPoints;
+  const list = await api('/api/dashboard/latest?labId=' + state.demoLabId);
+  state.demoPoints = list || [];
+  return state.demoPoints;
+}
+
+/** 按测点名找 metricId，例如 "温度" "可燃气体" "烟雾" */
+async function metricIdOf(keyword) {
+  const list = await ensureDemoPoints();
+  const hit = list.find(p => pointName(p).indexOf(keyword) >= 0);
+  return hit ? hit.metricId : null;
+}
+
+/** 调注入接口：values 形如 {'温度': 62.5, '可燃气体': 31}；bad 指定一个测点标可疑 */
+async function injectBy(map, badKeyword) {
+  const list = await ensureDemoPoints();
+  const values = {};
+  Object.keys(map).forEach(k => {
+    const hit = list.find(p => pointName(p).indexOf(k) >= 0);
+    if (hit) values[String(hit.metricId)] = map[k];
+  });
+  const body = { labId: state.demoLabId, values: values };
+  if (badKeyword) {
+    const bad = list.find(p => pointName(p).indexOf(badKeyword) >= 0);
+    if (bad) body.badMetricId = bad.metricId;
+  }
+  const r = await api('/api/demo/inject', { method: 'POST', body });
+  state.demoStat.accepted += Number(r.accepted || 0);
+  state.demoStat.rejected += Number(r.rejected || 0);
+  renderDemoStat();
+  log('注入 ' + JSON.stringify(map) + (badKeyword ? '（' + badKeyword + ' 标为可疑）' : '') +
+      ' → 受理 ' + r.accepted + ' 条');
+  loadDashboard(true);
+  return r;
+}
+
+/** 该实验室当前所有“未关闭”告警（待确认 + 处置中），按触发时间倒序 */
+async function openAlarms() {
+  const page = await api('/api/alarm/page?pageNo=1&pageSize=20&labId=' + state.demoLabId + '&status=0');
+  return page.list || [];
+}
+
+/**
+ * 找到并确认一条待确认告警。
+ * prevIds：注入前已存在的告警 id 列表——优先确认“新产生的这条”，
+ * 避免把上一轮遗留的旧告警当成刚触发的那条（演示时会张冠李戴）。
+ */
+async function autoConfirm(prevIds) {
+  const list = await openAlarms();
+  let a = null;
+  if (prevIds) a = list.find(x => prevIds.indexOf(x.id) < 0);
+  if (!a) a = list.find(x => x.status === 0) || list[0];
+  if (!a) { log('没有待确认告警可确认'); return null; }
+  await api('/api/alarm/' + a.id + '/confirm', { method: 'POST' });
+  log('【人工复核】已确认 ' + a.alarmNo + '（' + (a.metricName || '') + ' ' +
+      numText(a.triggerValue) + (a.unit || '') + '）→ 处置中');
+  return a;
+}
+
+/** 关闭上面确认过的那条告警，写入处置说明 */
+async function autoClose(alarm, desc) {
+  if (!alarm) { log('没有可关闭的告警'); return; }
+  await api('/api/alarm/close', {
+    method: 'POST',
+    body: { alarmId: alarm.id, handleResult: 1, handleDesc: desc || '演练：现场处置完毕，环境恢复正常' }
+  });
+  log('【闭环】已关闭 ' + alarm.alarmNo + '，处置说明已归档');
+}
+
+/** 读一次风险分，把分数变化写进日志（证明“看板—风险—告警”同源） */
+async function logRisk(tag) {
+  try {
+    const list = await api('/api/dashboard/lab-risk');
+    const r = (list || []).find(x => x.labId === state.demoLabId);
+    if (r) log((tag || '当前') + '风险：' + r.labName + ' ' + r.score + ' 分（' + r.grade + '）' +
+      '，未关闭告警 ' + r.alarmOpen + ' 条');
+  } catch (e) { /* 风险接口失败不影响剧本 */ }
+}
+
+const DEMO_SCRIPTS = [
+  {
+    key: 'patrol',
+    title: '日常巡检',
+    tag: '铺曲线',
+    desc: '连续 4 次正常上报（间隔 6 s）。用于把测点数据刷新到当前时刻，曲线长出新的正常采样点。',
+    steps: [
+      { label: '注入正常基线 #1', run: () => simulate('normal', true) },
+      { label: '等待 6 s，让看板与曲线各刷一次', wait: 6000 },
+      { label: '注入正常基线 #2', run: () => simulate('normal', true) },
+      { label: '等待 6 s', wait: 6000 },
+      { label: '注入正常基线 #3', run: () => simulate('normal', true) },
+      { label: '等待 6 s', wait: 6000 },
+      { label: '注入正常基线 #4', run: () => simulate('normal', true) },
+      { label: '记录当前风险分', run: () => logRisk('巡检后') }
+    ]
+  },
+  {
+    key: 'single',
+    title: '单点越限 → 闭环处置',
+    tag: '完整闭环',
+    danger: true,
+    desc: '注入温度越限 → 自动复核确认 → 自动关单（写处置说明）→ 回落正常。演示「告警产生—复核—关闭—归档」全链路。',
+    steps: [
+      { label: '记录当前未关闭告警（用于识别“新产生的那条”）', run: async () => { state.prevOpenIds = (await openAlarms()).map(a => a.id); } },
+      { label: '注入温度越限（65 ℃ > 60 ℃）', run: () => simulate('temp', true) },
+      { label: '等待 2 s，让告警落库并推送', wait: 2000 },
+      { label: '读取风险分（应出现一级告警加权）', run: () => logRisk('告警后') },
+      { label: '人工复核：确认新产生的那条', run: async () => { state.lastAlarm = await autoConfirm(state.prevOpenIds); } },
+      { label: '等待 2 s', wait: 2000 },
+      { label: '处置完成：关闭并写处置说明', run: () => autoClose(state.lastAlarm, '演练：关闭加热板并开窗通风，温度回落') },
+      { label: '注入正常数据回落', run: () => simulate('normal', true) },
+      { label: '等待 1 s 后复核风险分', wait: 1000 },
+      { label: '复核：关单后风险分应回落（若仍有旧告警挂账，可播「收尾复位」清干净）', run: () => logRisk('关单后') }
+    ]
+  },
+  {
+    key: 'combo',
+    title: '复合联动',
+    tag: '双一级',
+    danger: true,
+    desc: '温度 62.5 ℃ 与可燃气体 31 %LEL 同时越限（按测点注入，其余测点保持基线）。演示同一实验室两条一级告警并存时风险分跃升。',
+    steps: [
+      { label: '按测点注入：温度 62.5 / 气体 31', run: () => injectBy({ '温度': 62.5, '可燃气体': 31 }) },
+      { label: '等待 2.5 s', wait: 2500 },
+      { label: '读取风险分（应升到“极高”）', run: () => logRisk('复合告警后') },
+      { label: '提示：去告警中心查看两条一级并存', run: async () => { log('提示：此时告警中心应有两条一级告警，孪生里温度盒与气体探头同时变红'); } }
+    ]
+  },
+  {
+    key: 'merge',
+    title: '去抖合并',
+    tag: 'BR-005',
+    danger: true,
+    desc: '对同一测点连续注入 6 次烟雾越限（间隔 400 ms）。演示 300 s 窗口内不重复建单，只累加 repeat_count 与刷新 last_hit_time。',
+    steps: [
+      { label: '连续注入烟雾越限 ×6', run: async () => { await burst('smoke', 6); } },
+      { label: '等待 2 s', wait: 2000 },
+      { label: '读取风险分', run: () => logRisk('合并后') },
+      { label: '提示：告警中心该条 repeat=6', run: async () => { log('提示：告警中心里烟雾那条的「重复」应为 6 次，「最后命中」为刚刚'); } }
+    ]
+  },
+  {
+    key: 'quality',
+    title: '数据质量拦截',
+    tag: '可疑值',
+    desc: '注入一条质量位=1 的可疑温度值。演示可疑数据不参与规则判定：看板显示「可疑」，但不产生告警、不加风险分。',
+    steps: [
+      { label: '注入 55 ℃ 并标记为可疑（q=1）', run: () => injectBy({ '温度': 55 }, '温度') },
+      { label: '等待 2 s', wait: 2000 },
+      { label: '读取风险分（不应因可疑值升高）', run: () => logRisk('可疑值后') },
+      { label: '提示：看板质量位=1，告警数不变', run: async () => { log('提示：看板该行「质量位」应为 1（可疑），告警中心不应新增记录'); } }
+    ]
+  },
+  {
+    key: 'heartbeat',
+    title: '网关保活',
+    tag: '心跳',
+    desc: '为该实验室网关发送一次心跳，把网关状态刷新为在线。心跳中断 90 s 后由定时任务判离线并生成三级告警（此项不在剧本内等待）。',
+    steps: [
+      { label: '发送一次网关心跳', run: () => heartbeat() },
+      { label: '等待 1 s', wait: 1000 },
+      { label: '提示：停心跳 90 s 才会出离线告警', run: async () => { log('提示：若想演示离线告警，需停止续跑 demo pulse 90 s，期间不要点其它注入'); } }
+    ]
+  },
+  {
+    key: 'cleanup',
+    title: '收尾复位',
+    tag: '复原',
+    desc: '删除本次运行产生的未关闭告警、今日遥测与关联处置记录（历史归档保留）。演示结束前跑一遍，回到干净的初始态。',
+    steps: [
+      { label: '一键复位（清运行时数据）', run: () => resetDemo(true) },
+      { label: '立即注入一次正常基线（避免遥测被清后短暂“数据中断”）', run: () => simulate('normal', true) },
+      { label: '等待 1.5 s 后复核', wait: 1500 },
+      { label: '复核：风险分回到固有底分', run: () => logRisk('复位后') }
+    ]
+  }
+];
+
+/* ---------- 8.2 剧本渲染与执行 ---------- */
+
+function renderScriptGrid() {
+  const grid = document.getElementById('scriptGrid');
+  if (!grid) return;
+  const busy = !!state.scriptRun;
+  grid.innerHTML = DEMO_SCRIPTS.map(s => {
+    const running = state.scriptRun === s.key;
+    const steps = s.steps.map((st, i) => {
+      let cls = '';
+      if (running) {
+        if (i < state.scriptStep) cls = 'done';
+        else if (i === state.scriptStep) cls = 'now';
+      }
+      return '<li class="' + cls + '">' + esc(st.label) + '</li>';
+    }).join('');
+    return '<div class="demo-item">' +
+      '<h3>' + esc(s.title) + '<span class="tag">' + esc(s.tag) + '</span></h3>' +
+      '<p>' + esc(s.desc) + '</p>' +
+      '<ol class="steps">' + steps + '</ol>' +
+      '<div class="run-row">' +
+        '<button class="' + (s.danger ? 'danger' : '') + '" onclick="runScript(\'' + s.key + '\')"' +
+          (busy && !running ? ' disabled' : '') + '>' + (running ? '执行中…' : '播放') + '</button>' +
+      '</div>' +
+    '</div>';
+  }).join('');
+}
+
+async function runScript(key) {
+  if (state.scriptRun) { toast('已有剧本在执行，等它跑完', true); return; }
+  const s = DEMO_SCRIPTS.find(x => x.key === key);
+  if (!s) return;
+  if (!state.demoLabId) { toast('请先选择实验室', true); return; }
+  state.scriptRun = key;
+  state.scriptStep = -1;
+  state.demoPoints = [];
+  renderScriptGrid();
+  log('▶ 开始剧本：' + s.title + '（' + s.steps.length + ' 步）');
+  try {
+    for (let i = 0; i < s.steps.length; i++) {
+      state.scriptStep = i;
+      renderScriptGrid();
+      const st = s.steps[i];
+      if (st.wait) await sleep(st.wait);
+      if (st.run) {
+        try { await st.run(); } catch (e) { log('步骤失败：' + e.message); }
+      }
+    }
+    log('✔ 剧本结束：' + s.title);
+  } finally {
+    state.scriptRun = null;
+    state.scriptStep = -1;
+    renderScriptGrid();
+    loadDemoOutput();
+  }
+}
+
+/* ---------- 8.3 测点级手动注入（逐测点卡片 + 阈值刻度 + 保持） ---------- */
+
+/** 拉一次注入规格：量程、分级阈值、当前值、质量位、保持剩余秒数都由后端给 */
+async function loadInjectSpec(showLog) {
+  const box = document.getElementById('specList');
+  if (!box) return;
+  try {
+    const spec = await api('/api/demo/metric-spec?labId=' + (state.demoLabId || ''));
+    state.spec = spec;
+    renderSpecList();
+    renderSpecGlobal();
+    if (showLog) log('已刷新测点规格：' + ((spec.metrics || []).length) + ' 个测点，阈值来自 t_rule 表达式');
+  } catch (e) {
+    box.innerHTML = '<div class="empty-cell">加载测点规格失败：' + esc(e.message) + '</div>';
+  }
+}
+
+/** 规格里取一个测点的定义 */
+function specOf(mid) {
+  const s = state.spec;
+  return s && s.metrics ? s.metrics.find(m => m.metricId === mid) : null;
+}
+
+/** 顶部全局参数条：跳变比 / 脉冲周期 / 断线秒数 / 保持上限 + 保持计数 */
+function renderSpecGlobal() {
+  const el = document.getElementById('specGlobal');
+  const s = state.spec;
+  if (!el) return;
+  if (!s) { el.textContent = '—'; return; }
+  const held = (s.metrics || []).filter(m => m.holdSecondsLeft > 0).length;
+  el.innerHTML = esc(s.labName || '-') +
+    ' · 跳变阈值 ' + Math.round((s.jumpRatio || 0.6) * 100) + '% 量程' +
+    ' · 脉冲 ' + s.pulseSeconds + ' s' +
+    ' · 断线判定 ' + s.staleSeconds + ' s' +
+    ' · 保持上限 ' + s.holdMaxSeconds + ' s' +
+    (held ? ' · <b style="color:#ffd166">保持中 ' + held + ' 个</b>' : '');
+}
+
+/** 阈值轴：轨道 + 分级刻度线 + 注入值游标 */
+function specAxis(m) {
+  const span = (m.rangeMax - m.rangeMin) || 1;
+  const pct = v => Math.max(0, Math.min(100, (v - m.rangeMin) / span * 100));
+  const marks = (m.thresholds || []).map(t =>
+    '<span class="mk l' + t.level + '" style="left:' + pct(t.value).toFixed(2) + '%">' +
+      '<i>' + esc(String(t.value)) + (t.durationSec > 0 ? '/≥' + t.durationSec + 's' : '') + '</i>' +
+    '</span>').join('');
+  return '<div class="axis" data-axis="' + m.metricId + '">' +
+      '<span class="track"></span>' + marks +
+      '<span class="pin" data-pin="' + m.metricId + '" style="left:0%"></span>' +
+    '</div>';
+}
+
+/** 值输入：开关量（门磁）用两个按钮，其余用 滑块 + 数字框 */
+function specInput(m) {
+  if (m.switchType) {
+    return '<div class="sw-row" data-sw="' + m.metricId + '">' +
+      '<button data-swv="0">关（0）</button><button data-swv="1">开（1）</button>' +
+    '</div>';
+  }
+  return '<div class="spec-input">' +
+    '<input type="range" data-rng="' + m.metricId + '" min="' + m.rangeMin + '" max="' + m.rangeMax +
+      '" step="' + m.step + '" />' +
+    '<input type="number" data-num="' + m.metricId + '" min="' + m.rangeMin + '" max="' + m.rangeMax +
+      '" step="' + m.step + '" />' +
+    '<span class="unit">' + esc(m.unit || '') + '</span>' +
+  '</div>';
+}
+
+/** 卡片底部：保持时长 + 质量位 + 注入 / 恢复 + 预判文本 */
+function specFoot(m) {
+  const opts = [['0', '仅本次'], ['30', '保持 30 s'], ['60', '保持 60 s'],
+                ['180', '保持 3 分'], ['300', '保持 5 分'], ['900', '保持 15 分']]
+    .map(o => '<option value="' + o[0] + '">' + o[1] + '</option>').join('');
+  return '<div class="spec-foot">' +
+    '<select data-hold="' + m.metricId + '" title="保持期间自动脉冲不会覆盖该值，带 duration 的规则才能触发">' +
+      opts + '</select>' +
+    '<select data-q="' + m.metricId + '" title="质量位 1 表示可疑：入库但不参与规则判定">' +
+      '<option value="0">质量正常</option><option value="1">标为可疑</option>' +
+    '</select>' +
+    '<button data-inj="' + m.metricId + '">注入</button>' +
+    '<button data-rel="' + m.metricId + '" title="释放保持并立刻回一次正常基线">恢复</button>' +
+    '<span class="pred" data-pred="' + m.metricId + '"></span>' +
+  '</div>';
+}
+
+/** 单张测点卡 */
+function specCard(m) {
+  const cls = ['spec-card'];
+  if (m.holdSecondsLeft > 0) cls.push('held');
+  if (m.level > 0) cls.push('firing');
+  const cur = (m.current === null || m.current === undefined) ? null : Number(m.current);
+  const curTxt = cur === null ? '暂无数据'
+    : (m.switchType ? (cur > 0.5 ? '开' : '关') : numText(cur) + ' ' + (m.unit || ''));
+  const levelTag = m.level > 0
+    ? '<span class="held-tag" style="color:#ff8a8a;border-color:#7a2b2b">当前 ' +
+      (m.level === 1 ? '一级' : m.level === 2 ? '二级' : '三级') + '</span>' : '';
+  const heldTag = m.holdSecondsLeft > 0
+    ? '<span class="held-tag" data-held="' + m.metricId + '">保持中 ' + m.holdSecondsLeft + ' s</span>' : '';
+  const qTag = (m.quality === 1) ? '<span class="q-tag">数据可疑</span>' : '';
+  return '<div class="' + cls.join(' ') + '" data-card="' + m.metricId + '">' +
+    '<div class="spec-head">' +
+      '<span class="nm">' + esc(m.name) + '</span>' +
+      '<span class="meta">' + esc(m.devCode) + ' · ' + esc(m.installPos || '') +
+        ' · 量程 ' + m.rangeMin + '—' + m.rangeMax + ' ' + esc(m.unit || '') + '</span>' +
+      '<span class="cur">' + esc(curTxt) + '</span>' +
+    '</div>' +
+    '<div class="spec-head" style="margin-top:3px">' + levelTag + heldTag + qTag + '</div>' +
+    specAxis(m) +
+    specInput(m) +
+    specFoot(m) +
+  '</div>';
+}
+
+/** 渲染全部测点卡（用户已改过的值从 state.specEdits 里恢复，避免刷新后被重置） */
+function renderSpecList() {
+  const box = document.getElementById('specList');
+  if (!box) return;
+  const s = state.spec;
+  if (!s || !s.metrics || !s.metrics.length) {
+    box.innerHTML = '<div class="empty-cell">该实验室没有启用测点</div>';
+    return;
+  }
+  box.innerHTML = s.metrics.map(specCard).join('');
+  s.metrics.forEach(m => {
+    const v = (state.specEdits[m.metricId] !== undefined)
+      ? state.specEdits[m.metricId]
+      : defaultSpecValue(m);
+    state.specEdits[m.metricId] = v;
+    paintSpecValue(m, v, true);
+  });
+}
+
+/** 默认注入值：优先取当前实时值（不主动改现场），没有数据时取量程 30% 处 */
+function defaultSpecValue(m) {
+  if (m.switchType) return 0;
+  if (m.current !== null && m.current !== undefined) {
+    const v = Number(m.current);
+    if (v >= m.rangeMin && v <= m.rangeMax) return v;
+  }
+  return Number((m.rangeMin + (m.rangeMax - m.rangeMin) * 0.3).toFixed(2));
+}
+
+/** 一级阈值上浮 5%（按步长取整）：点「填入复合越限预设」用它，随规则变化自动跟随 */
+function overflowValue(m) {
+  const t1 = (m.thresholds || []).find(t => t.level === 1 && (t.op === '>' || t.op === '>='));
+  if (!t1) return null;
+  const step = m.step || 0.5;
+  let v = Math.round(t1.value * 1.05 / step) * step;
+  if (v <= t1.value) v = t1.value + step;
+  return Number(Math.min(m.rangeMax, v).toFixed(4));
+}
+
+/** 把某个测点的注入值画到轴上，并刷新越限预判 */
+function paintSpecValue(m, v, fromRender) {
+  const span = (m.rangeMax - m.rangeMin) || 1;
+  const outOfRange = v < m.rangeMin || v > m.rangeMax;
+  const pct = Math.max(0, Math.min(100, (v - m.rangeMin) / span * 100));
+  const pin = document.querySelector('[data-pin="' + m.metricId + '"]');
+  if (pin) {
+    pin.style.left = pct.toFixed(2) + '%';
+    pin.classList.toggle('over', outOfRange);
+  }
+  const rng = document.querySelector('input[data-rng="' + m.metricId + '"]');
+  const num = document.querySelector('input[data-num="' + m.metricId + '"]');
+  if (rng && Number(rng.value) !== v) rng.value = v;
+  if (num && Number(num.value) !== v) num.value = v;
+  if (m.switchType) {
+    const sw = document.querySelector('[data-sw="' + m.metricId + '"]');
+    if (sw) {
+      [...sw.querySelectorAll('button')].forEach(b => {
+        const on = Number(b.dataset.swv) === (v > 0.5 ? 1 : 0);
+        b.classList.toggle('on', on);
+        b.classList.toggle('closed', on && Number(b.dataset.swv) === 0);
+      });
+    }
+  }
+  const pred = document.querySelector('[data-pred="' + m.metricId + '"]');
+  if (!pred) return;
+  const p = predictSpec(m, v, outOfRange);
+  pred.className = 'pred ' + p.cls;
+  pred.innerHTML = '<div>' + esc(p.text) + '</div>' +
+    (p.warn ? '<div style="color:#ffd166;font-size:10px">' + esc(p.warn) + '</div>' : '');
+  if (fromRender) pred.title = p.detail || '';
+}
+
+/** 越限预判：命中哪一级、还需持续多久、以及会不会被判可疑（量程 / 跳变） */
+function predictSpec(m, v, outOfRange) {
+  const span = (m.rangeMax - m.rangeMin) || 1;
+  const cur = (m.current === null || m.current === undefined) ? null : Number(m.current);
+  const jump = cur === null ? 0 : Math.abs(v - cur) / span;
+  const ratio = (state.spec && state.spec.jumpRatio) || 0.6;
+
+  const hits = (m.thresholds || []).filter(t => {
+    switch (t.op) {
+      case '>': return v > t.value;
+      case '>=': return v >= t.value;
+      case '<': return v < t.value;
+      case '<=': return v <= t.value;
+      case '==': return Math.abs(v - t.value) < 1e-9;
+      default: return false;
+    }
+  });
+
+  if (outOfRange) {
+    return { cls: 'warn', text: '超出量程，将被判可疑',
+      warn: '质量位 = 1，入库但不参与规则判定', detail: '' };
+  }
+  if (!hits.length) {
+    let best = null, gap = Infinity;
+    (m.thresholds || []).forEach(t => {
+      const d = (t.op === '<' || t.op === '<=') ? (v - t.value) : (t.value - v);
+      if (d >= 0 && d < gap) { gap = d; best = t; }
+    });
+    if (!best) return { cls: 'safe', text: '安全', warn: null, detail: '' };
+    const g = Math.abs(gap);
+    return { cls: 'safe', text: '安全 · 距' + best.levelLabel + '还差 ' + (g >= 1 ? g.toFixed(1) : g.toFixed(2)),
+      warn: null, detail: best.expression };
+  }
+  hits.sort((a, b) => a.level - b.level);
+  const t = hits[0];
+  const needHold = t.durationSec > 0;
+  const text = '将触发 ' + t.levelLabel + (needHold ? '（需持续 ' + t.durationSec + ' s）' : '（立即）');
+  let warn = null;
+  if (needHold) {
+    warn = '务必选「保持' + (t.durationSec <= 60 ? ' 60 s' : t.durationSec <= 180 ? ' 3 分' : ' 5 分') +
+      '」，否则下轮脉冲把值冲掉、计时清零';
+  } else if (jump > ratio) {
+    warn = '跨度 ' + Math.round(jump * 100) + '% > ' + Math.round(ratio * 100) +
+      '% 量程，将被判跳变可疑，建议分两步抬升';
+  }
+  return { cls: 'hit' + t.level, text: text, warn: warn, detail: t.expression };
+}
+
+/** 用户拖动滑块 / 改数字框：两边同步 + 记住这个值 */
+function onSpecInput(mid, v) {
+  const m = specOf(mid);
+  if (!m) return;
+  state.specEdits[mid] = v;
+  paintSpecValue(m, v, false);
+}
+
+/** 门磁开关：点「关/开」直接切换 */
+function onSpecSwitch(mid, v) {
+  const m = specOf(mid);
+  if (!m) return;
+  state.specEdits[mid] = v;
+  paintSpecValue(m, v, false);
+}
+
+/** 取某测点当前输入框里的值 */
+function specValue(mid) {
+  const m = specOf(mid);
+  if (!m) return null;
+  if (m.switchType) return state.specEdits[mid] || 0;
+  const num = document.querySelector('input[data-num="' + mid + '"]');
+  return num ? Number(num.value) : (state.specEdits[mid] || 0);
+}
+
+/** 单点注入：values 只带这一个测点，可同时指定保持时长与质量位 */
+async function injectPoint(mid) {
+  if (!state.demoLabId) { toast('请先选择实验室', true); return; }
+  const m = specOf(mid);
+  if (!m) return;
+  const v = specValue(mid);
+  const holdSel = document.querySelector('select[data-hold="' + mid + '"]');
+  const qSel = document.querySelector('select[data-q="' + mid + '"]');
+  const holdSeconds = holdSel ? Number(holdSel.value || 0) : 0;
+  const q = qSel ? Number(qSel.value || 0) : 0;
+  const body = { labId: state.demoLabId, values: { [String(mid)]: v }, quality: {}, holdSeconds: holdSeconds };
+  if (q === 1) body.quality[String(mid)] = 1;
+  try {
+    const r = await api('/api/demo/inject', { method: 'POST', body });
+    const ing = r.ingest || {};
+    state.demoStat.accepted += Number(ing.accepted || 0);
+    state.demoStat.rejected += Number(ing.rejected || 0);
+    renderDemoStat();
+    log('【注入】' + m.name + ' = ' + v + (m.unit || '') +
+        (holdSeconds > 0 ? '（保持 ' + holdSeconds + ' s）' : '') +
+        (q === 1 ? '（标为可疑）' : '') + ' → ' + (r.note || ''));
+    if (r.newAlarms > 0) {
+      log('　新产生 ' + r.newAlarms + ' 条告警，未关闭 ' + r.openBefore + ' → ' + r.openAfter +
+          '（告警 ID：' + (r.newAlarmIds || []).join(', ') + '）');
+    }
+    loadDashboard(true);
+    await sleep(700);
+    await loadInjectSpec(false);
+    await logRisk('注入后');
+    loadDemoOutput();
+  } catch (e) { toast('注入失败：' + e.message, true); }
+}
+
+/** 单点恢复：释放保持 + 立刻回一次正常基线 */
+async function releasePoint(mid) {
+  if (!state.demoLabId) { toast('请先选择实验室', true); return; }
+  const m = specOf(mid);
+  try {
+    const r = await api('/api/demo/release', { method: 'POST', body: { labId: state.demoLabId, metricIds: [mid] } });
+    delete state.specEdits[mid];
+    log('【恢复】' + (m ? m.name : mid) + ' → ' + (r.note || '已回基线'));
+    loadDashboard(true);
+    await sleep(700);
+    await loadInjectSpec(false);
+    loadDemoOutput();
+  } catch (e) { toast('恢复失败：' + e.message, true); }
+}
+
+/** 全部恢复基线（同时释放该实验室所有保持） */
+async function releaseAll() {
+  if (!state.demoLabId) { toast('请先选择实验室', true); return; }
+  try {
+    const r = await api('/api/demo/release', { method: 'POST', body: { labId: state.demoLabId, metricIds: [] } });
+    state.specEdits = {};
+    log('【恢复】全部测点 → ' + (r.note || '已回基线'));
+    toast('已全部恢复基线');
+    loadDashboard(true);
+    await sleep(700);
+    await loadInjectSpec(false);
+    loadDemoOutput();
+  } catch (e) { toast('恢复失败：' + e.message, true); }
+}
+
+/** 一键填入「复合越限」：每个有可越限阈值的测点取一级阈值 +5%，门磁不动 */
+function presetCombo() {
+  const s = state.spec;
+  if (!s || !s.metrics) { toast('规格还没加载完', true); return; }
+  let n = 0;
+  const filled = [];
+  s.metrics.forEach(m => {
+    if (m.switchType) return;
+    const v = overflowValue(m);
+    if (v === null) return;
+    state.specEdits[m.metricId] = v;
+    paintSpecValue(m, v, true);
+    n++;
+    filled.push(m.name + ' ' + v);
+  });
+  log('已填入复合越限预设（一级阈值 +5%）：' + filled.join('，') +
+      '。逐个点「注入」即可，需要持续时间的记得选保持。');
+  toast('已填入 ' + n + ' 个测点的越限预设，点各自「注入」生效');
+}
+
+/** 演练台内的事件委托：滑块 / 数字框 / 开关 / 注入 / 恢复 全在这里收口 */
+document.getElementById('specList').addEventListener('input', ev => {
+  const rng = ev.target.closest('input[data-rng]');
+  if (rng) { onSpecInput(Number(rng.dataset.rng), Number(rng.value)); return; }
+  const num = ev.target.closest('input[data-num]');
+  if (num) { onSpecInput(Number(num.dataset.num), Number(num.value)); }
+});
+
+document.getElementById('specList').addEventListener('click', ev => {
+  const btn = ev.target.closest('button');
+  if (!btn) return;
+  if (btn.dataset.inj) { injectPoint(Number(btn.dataset.inj)); return; }
+  if (btn.dataset.rel) { releasePoint(Number(btn.dataset.rel)); return; }
+  if (btn.dataset.swv !== undefined) {
+    const row = btn.closest('.sw-row');
+    if (row) onSpecSwitch(Number(row.dataset.sw), Number(btn.dataset.swv));
+  }
+});
+
+/** 保持倒计时：只在演练台可见、且确实有测点在保持时才重新拉规格 */
+setInterval(() => {
+  const page = document.getElementById('page-demo');
+  const s = state.spec;
+  if (!page || page.classList.contains('hide') || !s || !s.metrics) return;
+  if (!s.metrics.some(m => m.holdSecondsLeft > 0)) return;
+  loadInjectSpec(false);
+}, 5000);
+
+/* ---------- 8.4 一键复位 ---------- */
+
+async function resetDemo(silent) {
+  if (!silent) {
+    const ok = confirm('将删除「未关闭告警 + 今日遥测 + 关联处置记录」，历史归档保留。确定复位？');
+    if (!ok) return;
+  }
+  try {
+    const r = await api('/api/demo/reset', { method: 'POST' });
+    log('【复位】删除告警 ' + r.alarmDeleted + ' 条、遥测 ' + r.telemetryDeleted +
+        ' 条、处置记录 ' + r.handleDeleted + ' 条（历史归档保留）');
+    state.demoStat = { accepted: 0, rejected: 0 };
+    state.demoPoints = [];
+    state.specEdits = {};
+    renderDemoStat();
+    loadDemoOutput();
+    loadDashboard(true);
+    renderScriptGrid();
+    await loadInjectSpec(false);   // 复位后端也清了保持，面板要跟着回到“无保持”状态
+    if (!silent) toast('已复位');
+  } catch (e) { log('复位失败：' + e.message); if (!silent) toast('复位失败：' + e.message, true); }
+}
+
+/* ---------- 8.5 演练产出回溯 ---------- */
+
+async function loadDemoOutput() {
+  const body = document.getElementById('demoOut');
+  if (!body) return;
+  const labId = state.demoLabId || state.labId;
+  try {
+    const page = await api('/api/alarm/page?pageNo=1&pageSize=8&labId=' + labId);
+    const rows = page.list || [];
+    document.getElementById('demoOutMeta').textContent =
+      '该实验室共 ' + page.total + ' 条告警 · 展示最近 8 条（含历史归档）';
+    if (!rows.length) {
+      body.innerHTML = '<tr><td colspan="8" class="empty-cell">该实验室还没有告警，播放一个剧本试试</td></tr>';
+      return;
+    }
+    body.innerHTML = rows.map(a =>
+      '<tr>' +
+        '<td class="mono">' + esc(a.alarmNo) + '</td>' +
+        '<td>' + esc(a.metricName || '网关离线') + '</td>' +
+        '<td>' + levelTag(a.level, a.levelLabel) + '</td>' +
+        '<td class="mono">' + esc(numText(a.triggerValue)) + ' / ' + esc(numText(a.thresholdValue)) +
+          ' <span class="sub">' + esc(a.unit || '') + '</span></td>' +
+        '<td class="mono">' + fmtTime(a.alarmTime) + '</td>' +
+        '<td>' + esc(a.repeatCount || 0) + '</td>' +
+        '<td>' + statusTag(a.status, a.statusLabel) + '</td>' +
+        '<td><button data-demo-alarm="' + a.id + '">详情</button></td>' +
+      '</tr>').join('');
+  } catch (e) {
+    body.innerHTML = '<tr><td colspan="8" class="empty-cell">加载失败：' + esc(e.message) + '</td></tr>';
+  }
+}
+
+/* 产出表里的“详情”复用告警详情弹窗（阈值比对 + 去孪生定位） */
+document.getElementById('demoOut').addEventListener('click', ev => {
+  const btn = ev.target.closest('button[data-demo-alarm]');
+  if (btn) openAlarmDetail(Number(btn.dataset.demoAlarm));
+});
+
+/** 进入演练台时调用：铺剧本卡片 + 拉注入规格 + 拉一次产出 */
+function loadDemoHistory() {
+  if (!state.demoLabId) state.demoLabId = state.labId;
+  const sel = document.getElementById('demoLab');
+  if (sel && state.demoLabId) sel.value = state.demoLabId;
+  renderScriptGrid();
+  loadInjectSpec(false);
+  loadDemoOutput();
+  log('演练台就绪：剧本可一键播放；测点注入按量程与分级阈值逐个调，带持续时间的规则记得选「保持」');
+}
+
+function renderDemoStat() {
+  document.getElementById('demoStat').textContent =
+    '本次已受理 ' + state.demoStat.accepted + ' 条 / 拒绝 ' + state.demoStat.rejected + ' 条';
+}
+
+/** quiet=true 时不刷新看板（剧本内部调用时由外层统一刷新） */
+async function simulate(scene, quiet) {
+  try {
+    const r = await api('/api/demo/simulate?labId=' + state.demoLabId + '&scene=' + scene, { method: 'POST' });
+    state.demoStat.accepted += Number(r.accepted || 0);
+    state.demoStat.rejected += Number(r.rejected || 0);
+    renderDemoStat();
+    log('场景 ' + scene + ' → 受理 ' + r.accepted + ' 条，拒绝 ' + r.rejected +
+        (r.reason ? '（' + r.reason + '）' : ''));
+    if (!quiet) loadDashboard(true);
+  } catch (e) { log('注入失败：' + e.message); toast('注入失败：' + e.message, true); }
+}
+
+async function burst(scene, times) {
+  for (let i = 0; i < times; i++) {
+    await simulate(scene, true);
+    await sleep(400);
+  }
+  log('已连续注入 ' + times + ' 次，可在告警中心查看 repeat_count 合并结果');
+  loadDashboard(true);
+}
+
+async function heartbeat() {
+  const labId = state.demoLabId || state.labId;
+  try {
+    const gws = await api('/api/gateway/list?labId=' + labId);
+    if (!gws.length) { log('该实验室没有网关'); return; }
+    await api('/api/demo/heartbeat?gwSn=' + encodeURIComponent(gws[0].gwSn), { method: 'POST' });
+    log('已为网关 ' + gws[0].gwSn + ' 发送心跳');
+  } catch (e) { log('心跳失败：' + e.message); }
+}
+
+/* ==========================================================================
+   9. 窗口尺寸变化时重绘图表（画布按 CSS 像素重算，避免模糊）
+   ========================================================================== */
+let resizeTimer = null;
+window.addEventListener('resize', () => {
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(() => {
+    if (state.curve) drawCurve(document.getElementById('curveCanvas'), state.curve.points, -1);
+    drawBars();
+    if (!document.getElementById('page-twin').classList.contains('hide')) drawTwin();
+  }, 160);
+});
+
+/* ==========================================================================
+   10. 入口
+   ========================================================================== */
+document.getElementById('captchaImg').onclick = loadCaptcha;
+updateSortArrows();
+loadCaptcha();
+if (state.token) { boot(); }
+</script>
+</body>
+</html>

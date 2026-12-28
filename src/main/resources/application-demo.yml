@@ -1,0 +1,37 @@
+# ============================================================================
+# 演示环境（profile=demo）
+# 目的：无需 MySQL / Redis / EMQX / TDengine，一条命令即可跑通
+#   登录 → 网关接入 → 遥测上报 → 规则判定 → 告警通知 → 处置闭环 → 孪生大屏
+# 注意：H2 与时序库的内存实现仅为教学演示，生产必须切到 application-prod.yml
+# ============================================================================
+spring:
+  datasource:
+    # MODE=MySQL 让 H2 兼容 MySQL 语法；DATABASE_TO_LOWER 统一小写标识符
+    url: jdbc:h2:mem:lss;MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1
+    driver-class-name: org.h2.Driver
+    username: sa
+    password:
+  sql:
+    init:
+      mode: always
+      schema-locations: classpath:db/schema-h2.sql
+      data-locations: classpath:db/data-h2.sql
+      encoding: UTF-8
+  h2:
+    console:
+      enabled: true      # 浏览器访问 http://localhost:8080/h2-console 可查看数据
+      path: /h2-console
+
+lss:
+  mqtt:
+    enabled: false       # 演示模式用 /api/demo/gateway/** 模拟器注入数据
+  telemetry:
+    store: h2            # 内存时序表，字段与 TDengine 超级表保持一致
+    # 演示期放宽跳变阈值（默认 0.30）：手动 simulate 时温度会从 24 ℃ 一步跳到 65 ℃，
+    # 按 0.30 会被判为“尖刺可疑值”而不触发规则，答辩现场就演示不出温度告警。
+    # 放宽到 0.60 后 41/90≈46% 视为正常，规则链路可以完整走通；生产配置仍是 0.30。
+    max-jump-ratio: 0.60
+
+logging:
+  level:
+    com.hjc.lss: DEBUG

@@ -1,0 +1,38 @@
+# ============================================================================
+# 生产环境（profile=prod）—— 校内网部署，Docker Compose 编排（SRS 2.3）
+# 所有敏感项通过环境变量注入，禁止把口令写进仓库（SRS 2.4（7））
+# ============================================================================
+spring:
+  datasource:
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    url: jdbc:mysql://${LSS_DB_HOST:127.0.0.1}:${LSS_DB_PORT:3306}/lss?useUnicode=true&characterEncoding=utf8mb4&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true
+    username: ${LSS_DB_USER:lss_app}
+    password: ${LSS_DB_PASSWORD:}
+    hikari:
+      maximum-pool-size: 20
+      minimum-idle: 5
+      # 单表 500 万行以内（SRS 2.4（5）），连接池不宜过大以免压垮 MySQL
+      connection-timeout: 3000
+  sql:
+    init:
+      # 生产库结构由 DBA 执行 sql/schema-mysql.sql，应用不自动建表
+      mode: never
+
+lss:
+  mqtt:
+    enabled: true
+    broker-url: ${LSS_MQTT_URL:ssl://emqx:8883}
+  telemetry:
+    store: tdengine
+
+mybatis-plus:
+  configuration:
+    # 生产关闭 SQL 打印，避免日志暴涨
+    log-impl: org.apache.ibatis.logging.nologging.NoLoggingImpl
+
+logging:
+  level:
+    root: WARN
+    com.hjc.lss: INFO
+  file:
+    name: /var/log/lss/lss.log

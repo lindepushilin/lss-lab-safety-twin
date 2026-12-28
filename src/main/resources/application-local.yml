@@ -1,0 +1,53 @@
+# ============================================================================
+# local profile —— 给 IntelliJ IDEA 数据源用的「持久化本地库」
+#
+# 与 demo 的区别只有一点：demo 用内存库（重启即清空），local 用**文件库**
+# data/lssdb.mv.db，数据落盘、可被 IDEA 的 Database 工具同时连接。
+#
+# 关键参数 AUTO_SERVER=TRUE：允许「应用进程」与「IDEA 的数据库会话」同时连同一个
+# 文件库（H2 会自动起一个本地 TCP 服务并写 .lock.db 记录端口）。不加这一项，
+# 应用运行时 IDEA 连进去会报 "Database may be already in use"。
+#
+# IDEA 数据源要填的连接串（必须一字不差，否则会被当成另一个数据库）：
+#   jdbc:h2:file:<项目根>/data/lssdb;MODE=MySQL;DATABASE_TO_LOWER=TRUE;AUTO_SERVER=TRUE;DB_CLOSE_DELAY=-1
+#   用户 sa，口令留空，驱动用 IDEA 内置的 H2
+# ============================================================================
+spring:
+  datasource:
+    url: jdbc:h2:file:./data/lssdb;MODE=MySQL;DATABASE_TO_LOWER=TRUE;AUTO_SERVER=TRUE;DB_CLOSE_DELAY=-1
+    driver-class-name: org.h2.Driver
+    username: sa
+    password: ""
+  # 建表与种子数据交给 LocalDataInitializer 处理（幂等），这里关掉 Spring 的自动初始化，
+  # 否则每次启动都会重跑 data-h2.sql 触发主键冲突
+  sql:
+    init:
+      mode: never
+  h2:
+    console:
+      enabled: true
+      path: /h2-console
+      settings:
+        web-allow-others: false
+
+mybatis-plus:
+  configuration:
+    # 本地开发保留 SQL 打印，方便在 IDEA 控制台对照 Database 工具里的结果
+    log-impl: org.apache.ibatis.logging.stdout.StdOutImpl
+
+lss:
+  telemetry:
+    store: h2
+  mqtt:
+    enabled: false
+  demo:
+    enabled: true
+    # 启动时回填最近 2 小时的遥测，保证首次打开看板/曲线就有数据
+    warmup: true
+    # 每 10 秒模拟一批真实报文入库，让「最新值」始终是当前时间
+    pulse-seconds: 10
+
+logging:
+  level:
+    root: INFO
+    com.hjc.lss: INFO

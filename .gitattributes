@@ -1,0 +1,10 @@
+# 二进制文件不做行尾转换，避免图片被当文本处理
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.jar binary
+*.xlsx binary
+*.docx binary
+*.pdf binary

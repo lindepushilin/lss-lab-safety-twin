@@ -1,0 +1,103 @@
+# ============================================================================
+# 实验室安全监测与数字孪生预警系统（LSS）—— 主配置
+# 说明：
+#   1. 本文件只放与环境无关的公共项；数据源、时序库、MQTT 等随环境变化的配置
+#      分别放在 application-demo.yml（内存库演示）与 application-prod.yml（校内网生产）。
+#   2. 所有密钥、口令一律通过环境变量注入，禁止硬编码（SRS 2.4（7））。
+# ============================================================================
+server:
+  port: 8080
+  servlet:
+    encoding:
+      charset: UTF-8
+      force: true
+  # 生产由 Nginx 反向代理并终结 HTTPS，此处信任转发头以取到真实 IP（接口限流用）
+  forward-headers-strategy: framework
+
+spring:
+  profiles:
+    # 默认演示模式：H2 内存库 + 内置网关模拟器，无需 MySQL / Redis / EMQX 即可跑通全链路
+    active: demo
+  application:
+    name: lss
+  jackson:
+    date-format: yyyy-MM-dd HH:mm:ss
+    time-zone: GMT+8
+    default-property-inclusion: non_null
+  servlet:
+    multipart:
+      # 现场照片与平面图上传限制（SRS 4.2（7）文件白名单：jpg/png，≤5MB）
+      max-file-size: 5MB
+      max-request-size: 10MB
+  mvc:
+    throw-exception-if-no-handler-found: true
+
+mybatis-plus:
+  configuration:
+    # 数据库下划线字段 → Java 驼峰属性自动映射
+    map-underscore-to-camel-case: true
+    # 开发期打印 SQL，生产在 application-prod.yml 中关闭
+    log-impl: org.apache.ibatis.logging.stdout.StdOutImpl
+  global-config:
+    banner: false
+    db-config:
+      # 主键统一 bigint 自增（SRS 6.2 数据字典约定）
+      id-type: auto
+      table-prefix:
+  mapper-locations: classpath*:/mapper/**/*.xml
+
+# ---------------------------------------------------------------------------
+# 业务自定义配置：与 LssProperties 一一对应
+# ---------------------------------------------------------------------------
+lss:
+  jwt:
+    # HS256 密钥，长度需 ≥ 32 字节；生产用环境变量 LSS_JWT_SECRET 覆盖
+    secret: ${LSS_JWT_SECRET:lss-dev-secret-key-must-be-changed-in-production-2026}
+    access-ttl-minutes: 120     # 访问令牌 2 小时（SRS 4.2（3））
+    refresh-ttl-days: 7         # 刷新令牌 7 天
+  crypto:
+    # AES-256 密钥（32 字节 Base64），用于手机号、网关密钥的落库加密
+    aes-key: ${LSS_AES_KEY:bHNzLWRlbW8tYWVzLTI1Ni1rZXktMzItYnl0ZXMtayE=}
+  auth:
+    max-fail-count: 5           # 连续失败 5 次锁定（SRS 4.2（3））
+    lock-minutes: 10
+  mqtt:
+    enabled: false              # 演示模式关闭；生产开启后由 MQTT 订阅替代模拟器
+    broker-url: ${LSS_MQTT_URL:ssl://127.0.0.1:8883}
+    client-id: lss-server-01
+    username: ${LSS_MQTT_USER:lss}
+    password: ${LSS_MQTT_PASSWORD:}
+    qos: 1
+  telemetry:
+    # 遥测存储实现：h2（演示）/ tdengine（生产，SRS 2.4（5）要求遥测必须进 TDengine）
+    store: h2
+    tdengine-url: ${LSS_TAOS_URL:jdbc:TAOS-RS://127.0.0.1:6041/lss}
+    tdengine-user: ${LSS_TAOS_USER:root}
+    tdengine-password: ${LSS_TAOS_PASSWORD:taosdata}
+    # 原始数据保留 30 天（BR-007）
+    raw-retention-days: 30
+    # 单测点写入频率上限 1 条/秒（BR-009）
+    max-write-per-second: 1
+    # 时间戳容差 5 分钟（BR-003）
+    timestamp-tolerance-seconds: 300
+    # 跳变幅度阈值：一个采样周期内变化超过量程的 30% 判定为可疑值
+    max-jump-ratio: 0.30
+  alarm:
+    confirm-timeout-minutes: 10  # 10 分钟未确认自动升级（BR-006）
+    merge-window-seconds: 300    # 同测点同等级 5 分钟内合并（BR-005）
+    gateway-offline-seconds: 90  # 3 个心跳周期未上报判离线（BR-010）
+  notify:
+    # 企业微信机器人 Webhook；为空时降级为站内消息并打印日志
+    wecom-webhook: ${LSS_WECOM_WEBHOOK:}
+    # 短信网关；为空表示通道未开通，一级告警仅企业微信 + 大屏
+    sms-url: ${LSS_SMS_URL:}
+    timeout-ms: 3000
+    retry-times: 2
+  storage:
+    # 平面图与现场照片的本地存储根目录
+    root: ${LSS_STORAGE_ROOT:./data/uploads}
+
+logging:
+  level:
+    root: INFO
+    com.hjc.lss: DEBUG
